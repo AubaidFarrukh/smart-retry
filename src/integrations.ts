@@ -18,7 +18,7 @@ function loadAxios(): AxiosInstance {
 export class AxiosRetry {
   private retryManager: RetryManager;
   private axios: AxiosInstance;
-
+  private signal?: AbortSignal;
   /**
    * Creates an AxiosRetry instance with an optional custom FailureStore or log file path.
    *
@@ -28,11 +28,15 @@ export class AxiosRetry {
   constructor(config?: RetryConfig, storeOrPath?: string | FailureStore) {
     this.retryManager = new RetryManager(config, storeOrPath);
     this.axios = loadAxios();
+    this.signal = config?.signal;
   }
 
   async request<T = any>(config: AxiosRequestConfig): Promise<AxiosResponse<T>> {
+    const effectiveSignal = config.signal ?? this.signal;
+    const requestConfig = effectiveSignal ? { ...config, signal: effectiveSignal } : config;
+
     const result = await this.retryManager.execute<AxiosResponse<T>>(() =>
-      this.axios.request(config)
+      this.axios.request(requestConfig)
     );
 
     if (!result.success) {
@@ -220,7 +224,7 @@ function normalizeHeaders(headers?: HeadersInit): Record<string, string> | undef
 
 export class FetchRetry {
   private retryManager: RetryManager;
-
+  private signal?: AbortSignal;
   /**
    * Creates a FetchRetry instance with an optional custom FailureStore or log file path.
    *
@@ -229,10 +233,14 @@ export class FetchRetry {
    */
   constructor(config?: RetryConfig, storeOrPath?: string | FailureStore) {
     this.retryManager = new RetryManager(config, storeOrPath);
+    this.signal = config?.signal;
   }
 
   async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const request = isRequest(input) ? input : undefined;
+    const effectiveSignal = init?.signal ?? this.signal;
+    const effectiveInit = effectiveSignal ? { ...init, signal: effectiveSignal } : init;
+
     const requestConfig = {
       url: getRequestUrl(input),
       method: (init?.method || request?.method || 'GET').toUpperCase(),
@@ -243,7 +251,7 @@ export class FetchRetry {
     const result = await this.retryManager.execute<Response>(async () => {
       try {
         // A Request's body can only be read once, so give each attempt its own copy.
-        const response = await fetch(request ? request.clone() : input, init);
+        const response = await fetch(request ? request.clone() : input, effectiveInit);
 
         if (!response.ok) {
           const error: any = new Error(`HTTP ${response.status}: ${response.statusText}`);
