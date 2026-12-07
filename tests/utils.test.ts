@@ -6,6 +6,7 @@ import {
   getErrorMessage,
   getStatusCode,
   parseRetryAfter,
+  isAbortError,
 } from '../src/utils';
 
 describe('Utils', () => {
@@ -223,6 +224,21 @@ describe('Utils', () => {
     it('should convert to string for unknown errors', () => {
       expect(getErrorMessage('string error')).toBe('string error');
       expect(getErrorMessage(123)).toBe('123');
+    });
+  });
+
+  describe('isAbortError', () => {
+    it('recognises fetch and axios cancellations', () => {
+      expect(isAbortError(new DOMException('aborted', 'AbortError'))).toBe(true);
+      expect(isAbortError({ name: 'CanceledError', code: 'ERR_CANCELED' })).toBe(true);
+      expect(isAbortError({ code: 'ERR_CANCELED' })).toBe(true);
+    });
+
+    it('does not treat timeouts or ordinary errors as cancellations', () => {
+      expect(isAbortError(new DOMException('timed out', 'TimeoutError'))).toBe(false);
+      expect(isAbortError(new TypeError('fetch failed'))).toBe(false);
+      expect(isAbortError({ code: 'ECONNABORTED' })).toBe(false);
+      expect(isAbortError(undefined)).toBe(false);
     });
   });
 

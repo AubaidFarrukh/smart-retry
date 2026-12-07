@@ -109,6 +109,17 @@ export function defaultShouldRetry(error: any, allowNonIdempotent = false): bool
   return false;
 }
 
+/**
+ * True when the error means the caller cancelled the request (fetch
+ * `AbortController.abort()`, Axios `signal` / `CancelToken`), as opposed to the
+ * request failing. Timeouts (`TimeoutError`) are not cancellations.
+ */
+export function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  return name === 'AbortError' || name === 'CanceledError' || code === 'ERR_CANCELED';
+}
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
