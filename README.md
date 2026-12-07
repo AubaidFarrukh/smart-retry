@@ -307,7 +307,9 @@ await client.replayAll({
 });
 ```
 
-A successfully replayed request is removed from the failure log by default (`removeOnSuccess: true`); a failed replay stays logged so it isn't lost.
+A successfully replayed request is removed from the failure log by default (`removeOnSuccess: true`); a failed replay keeps its original entry so it isn't lost, and doesn't add a second one, so running `replayAll()` repeatedly never grows the log.
+
+Logged headers leave out transport headers (`Content-Length`, `Transfer-Encoding`, `Host`, `Connection`), so a replay with a different `body` is still well-formed. Axios failures are logged with the full URL, including `baseURL` and query `params`.
 
 ### Circuit Breaker
 
