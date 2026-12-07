@@ -367,10 +367,11 @@ describe('FileStore', () => {
         const fileStore = new FileStore(logPath);
         const originalWriteFileSync = fs.writeFileSync.bind(fs);
 
-        let thrown = false;
+        // Fail both the temp-file write and the direct-write fallback of the first save.
+        let failuresLeft = 2;
         const writeSpy = jest.spyOn(fs, 'writeFileSync').mockImplementation((...args) => {
-          if (!thrown) {
-            thrown = true;
+          if (failuresLeft > 0) {
+            failuresLeft--;
             throw new Error('Disk write error');
           }
           return originalWriteFileSync(...args);
@@ -420,6 +421,90 @@ describe('FileStore', () => {
       } finally {
         fs.rmSync(tempDir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('damaged log files', () => {
+    const createFailedRequest = (id: string): FailedRequest => ({
+      id,
+      url: `https://api.example.com/${id}`,
+      method: 'GET',
+      error: 'Timeout',
+      attempts: 3,
+      totalDuration: 6000,
+      timestamp: new Date().toISOString(),
+    });
+
+    let tempDir: string;
+    let logPath: string;
+
+    beforeEach(() => {
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-retry-damaged-'));
+      logPath = path.join(tempDir, 'test-store.json');
+    });
+
+    afterEach(() => {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    const backups = () => fs.readdirSync(tempDir).filter((f) => f.includes('.corrupt-'));
+
+    it('backs up a truncated log instead of overwriting it on the next save', async () => {
+      const truncated = '[{"id":"old-1"},{"id":"old-2"}';
+      fs.writeFileSync(logPath, truncated);
+
+      const fileStore = new FileStore(logPath);
+      await fileStore.save(createFailedRequest('new-1'));
+
+      expect((await fileStore.loadAll()).map((l) => l.id)).toEqual(['new-1']);
+      expect(backups()).toHaveLength(1);
+      expect(fs.readFileSync(path.join(tempDir, backups()[0]), 'utf-8')).toBe(truncated);
+    });
+
+    it('treats a log that is valid JSON but not an array as damaged', async () => {
+      fs.writeFileSync(logPath, '{"not":"an array"}');
+
+      const fileStore = new FileStore(logPath);
+      expect(await fileStore.loadAll()).toEqual([]);
+
+      await fileStore.save(createFailedRequest('new-1'));
+
+      expect((await fileStore.loadAll()).map((l) => l.id)).toEqual(['new-1']);
+      expect(backups()).toHaveLength(1);
+    });
+
+    it('does not back anything up when the log is healthy', async () => {
+      const fileStore = new FileStore(logPath);
+      await fileStore.save(createFailedRequest('a'));
+      await fileStore.save(createFailedRequest('b'));
+
+      expect((await fileStore.loadAll()).map((l) => l.id)).toEqual(['a', 'b']);
+      expect(backups()).toHaveLength(0);
+    });
+
+    it('leaves no temporary files behind after writes', async () => {
+      const fileStore = new FileStore(logPath);
+      await fileStore.save(createFailedRequest('a'));
+      await fileStore.remove('a');
+      await fileStore.clear();
+
+      expect(fs.readdirSync(tempDir)).toEqual(['test-store.json']);
+    });
+
+    it('falls back to a direct write when the atomic rename is refused', async () => {
+      const fileStore = new FileStore(logPath);
+      const renameSpy = jest.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+      });
+
+      try {
+        await fileStore.save(createFailedRequest('a'));
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      expect((await fileStore.loadAll()).map((l) => l.id)).toEqual(['a']);
+      expect(fs.readdirSync(tempDir)).toEqual(['test-store.json']);
     });
   });
 });
