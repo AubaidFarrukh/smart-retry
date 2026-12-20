@@ -150,6 +150,7 @@ Create a Fetch client with retry support.
 interface RetryConfig {
   maxRetries?: number; // Default: 3
   delay?: number; // Default: 2000ms
+  maxDelay?: number; // Default: 300000ms (5 minutes) — longest wait between attempts
   backoff?: 'exponential' | 'linear' | 'none'; // Default: 'exponential'
   shouldRetry?: (error: any) => boolean;
   onRetry?: (attempt: number, error: any) => void;
@@ -430,7 +431,7 @@ The retry and backoff logic works anywhere. The failure-logging feature writes t
 **Which errors get retried by default?**
 Network errors (`ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`, `ECONNRESET`), HTTP 408, 429, and 5xx responses. 4xx client errors (except 408/429) and errors without a recognizable network/HTTP signal are not retried by default — override this with the `shouldRetry` config option.
 
-For Fetch requests, when a retryable response includes a valid `Retry-After` header, the server-provided delay takes precedence over the configured backoff delay. Both delay-seconds (for example, `Retry-After: 2`) and HTTP-date values are supported.
+For Fetch requests, when a retryable response includes a valid `Retry-After` header, the server-provided delay takes precedence over the configured backoff delay. Both delay-seconds (for example, `Retry-After: 2`) and HTTP-date values are supported. If the header asks for longer than `maxDelay`, the request fails straight away with the original error instead of waiting.
 
 **Why isn't my POST/PATCH request retrying?**
 By design. If a POST or PATCH fails after the server may have already processed it (a lost response, a mid-request network drop), blindly retrying can cause a duplicate side effect — a double charge, a duplicate order, and so on. GET, PUT, DELETE, HEAD, and OPTIONS are safe to retry and do so by default; POST and PATCH don't, unless you pass `idempotent: true` in `RetryConfig` (e.g. because your endpoint is safe to call more than once, such as via an idempotency key) or supply your own `shouldRetry`.

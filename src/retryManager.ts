@@ -22,6 +22,9 @@ import {
   sanitizeLoggedHeaders,
 } from './utils';
 
+const DEFAULT_MAX_DELAY_MS = 5 * 60 * 1000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 function isFailureStore(store: unknown): store is FailureStore {
   if (typeof store !== 'object' || store === null) {
     return false;
@@ -61,6 +64,8 @@ export class RetryManager {
       // skip the loop entirely and crash while logging an undefined error.
       maxRetries: Math.max(1, config.maxRetries ?? 3),
       delay: config.delay ?? 2000,
+      // Timers longer than MAX_TIMER_MS fire immediately, so never exceed it.
+      maxDelay: Math.min(config.maxDelay ?? DEFAULT_MAX_DELAY_MS, MAX_TIMER_MS),
       backoff: config.backoff ?? 'exponential',
       shouldRetry: config.shouldRetry ?? ((error) => defaultShouldRetry(error, config.idempotent)),
       onRetry: config.onRetry ?? (() => {}),
@@ -146,9 +151,17 @@ export class RetryManager {
           const retryAfter = (error as any).response?.headers?.get?.('retry-after');
           const retryAfterDelay = parseRetryAfter(retryAfter);
 
+          // The server won't be ready within the longest wait we allow.
+          if (retryAfterDelay !== undefined && retryAfterDelay > this.config.maxDelay) {
+            break;
+          }
+
           const delay =
             retryAfterDelay ??
-            calculateDelay(this.config.delay, attempts, this.config.backoff, this.config.jitter);
+            Math.min(
+              calculateDelay(this.config.delay, attempts, this.config.backoff, this.config.jitter),
+              this.config.maxDelay
+            );
           this.config.onRetry(attempts, error);
           await sleep(delay);
         }
