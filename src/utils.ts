@@ -109,6 +109,30 @@ export function defaultShouldRetry(error: any, allowNonIdempotent = false): bool
   return false;
 }
 
+/**
+ * True when the error means the caller cancelled the request (fetch
+ * `AbortController.abort()`, Axios `signal` / `CancelToken`), as opposed to the
+ * request failing. Timeouts (`TimeoutError`) are not cancellations.
+ */
+export function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  return name === 'AbortError' || name === 'CanceledError' || code === 'ERR_CANCELED';
+}
+
+/**
+ * True when the error carries a 4xx response other than 408 (timeout) or 429
+ * (rate limit). The service is up and rejected this particular request, so it
+ * says nothing bad about the service's health.
+ */
+export function isServiceAnswer(error: unknown): boolean {
+  const status = (error as { response?: { status?: unknown } } | null | undefined)?.response
+    ?.status;
+  return (
+    typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429
+  );
+}
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -125,4 +149,39 @@ export function getErrorMessage(error: any): string {
 
 export function getStatusCode(error: any): number | undefined {
   return error.response?.status;
+}
+
+// Set by the HTTP client for one specific request and body; resending them on a
+// replay (especially with a different body) produces a malformed request.
+const TRANSPORT_HEADERS = new Set(['content-length', 'transfer-encoding', 'host', 'connection']);
+
+/**
+ * Turns request headers (a plain object or Axios's `AxiosHeaders`) into a plain
+ * string record that is safe to store and replay: transport headers such as
+ * `Content-Length` are dropped, and empty values are skipped.
+ */
+export function sanitizeLoggedHeaders(headers: unknown): Record<string, string> | undefined {
+  if (!headers || typeof headers !== 'object') {
+    return undefined;
+  }
+
+  const source =
+    typeof (headers as { toJSON?: unknown }).toJSON === 'function'
+      ? (headers as { toJSON: () => unknown }).toJSON()
+      : headers;
+
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
+    if (
+      value === undefined ||
+      value === null ||
+      value === false ||
+      TRANSPORT_HEADERS.has(key.toLowerCase())
+    ) {
+      continue;
+    }
+    result[key] = Array.isArray(value) ? value.join(', ') : String(value);
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined;
 }

@@ -10,6 +10,13 @@ export interface RetryConfig {
    */
   maxRetries?: number;
   delay?: number;
+  /**
+   * Longest wait between attempts, in milliseconds. Backoff delays are capped at
+   * this value. If a `Retry-After` header asks for longer, the request fails
+   * straight away instead of waiting or retrying too early.
+   * Default: 300000 (5 minutes)
+   */
+  maxDelay?: number;
   backoff?: 'exponential' | 'linear' | 'none';
   shouldRetry?: (error: any) => boolean;
   onRetry?: (attempt: number, error: any) => void;
@@ -60,7 +67,81 @@ export interface FileStoreConfig {
   maxFiles?: number;
 }
 
+/**
+ * Pluggable failure-log storage interface.
+ *
+ * Implementations persist and query failed HTTP requests that have exhausted
+ * all retry attempts.
+ *
+ * Concurrency note: Implementations own their concurrency safety for concurrent
+ * save() calls; read-modify-write stores must serialize internally.
+ */
+export interface FailureStore {
+  /**
+   * Persists a failed request that has exhausted all retries.
+   *
+   * @param request - The failed request details to log.
+   * @returns A promise that resolves when the request has been saved.
+   */
+  save(request: FailedRequest): Promise<void>;
+
+  /**
+   * Loads all failed requests currently held in the store.
+   *
+   * @returns A promise that resolves with an array of all failed requests.
+   */
+  loadAll(): Promise<FailedRequest[]>;
+
+  /**
+   * Finds a specific failed request by its unique identifier.
+   *
+   * @param id - The ID of the failed request to find.
+   * @returns A promise that resolves with the failed request, or undefined if not found.
+   */
+  findById(id: string): Promise<FailedRequest | undefined>;
+
+  /**
+   * Removes a failed request by its unique identifier.
+   *
+   * @param id - The ID of the failed request to remove.
+   * @returns A promise that resolves with true if the entry was removed, or false if not found.
+   */
+  remove(id: string): Promise<boolean>;
+
+  /**
+   * Removes all failed requests from the store.
+   *
+   * @returns A promise that resolves when the store has been cleared.
+   */
+  clear(): Promise<void>;
+
+  /**
+   * Returns the total count of failed requests currently held in the store.
+   *
+   * @returns A promise that resolves with the count of stored failed requests.
+   */
+  count(): Promise<number>;
+}
+
 export type RetryableFunction<T> = () => Promise<T>;
+
+/** Per-call options for `RetryManager.execute()`. */
+export interface ExecuteOptions {
+  /**
+   * Save the request to the failure store if every attempt fails. Default: true.
+   * Replays pass `false`, so a replay that fails again doesn't add a duplicate
+   * entry (the original entry stays in the log).
+   */
+  logFailure?: boolean;
+  /**
+   * Overrides parts of what's saved to the failure log, derived from the final
+   * error. `AxiosRetry` uses this to record the full URL, including `baseURL`
+   * and query `params`, so the entry can be replayed.
+   */
+  describeRequest?: (
+    error: unknown
+  ) => Partial<Pick<FailedRequest, 'url' | 'method' | 'headers' | 'body'>>;
+}
 
 export interface ReplayOptions {
   /**
