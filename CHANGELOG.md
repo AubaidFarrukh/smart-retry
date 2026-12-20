@@ -4,6 +4,50 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] - 2026-12-20
+
+### Added
+
+- Pluggable failure-log storage: pass your own `FailureStore` in place of a file path.
+  ([#74](https://github.com/AubaidFarrukh/smart-retry/pull/74), thanks @AdityaxDeore)
+- `maxDelay` option that caps the wait between attempts. Default: 5 minutes.
+  ([#91](https://github.com/AubaidFarrukh/smart-retry/pull/91))
+- `jitter` also accepts `'full'` (0–100% of the delay) and `'equal'` (50–100%, same as `true`).
+  ([#63](https://github.com/AubaidFarrukh/smart-retry/pull/63), thanks @GreedyC)
+- `RetryManager.execute()` accepts an optional second argument, `ExecuteOptions`
+  (`logFailure`, `describeRequest`). ([#86](https://github.com/AubaidFarrukh/smart-retry/pull/86))
+- Exported helpers `sanitizeLoggedHeaders()`, `isAbortError()` and `isServiceAnswer()`.
+
+### Changed
+
+- If `Retry-After` asks for longer than `maxDelay`, the request fails straight away
+  instead of waiting. Raise `maxDelay` to allow longer waits. ([#91](https://github.com/AubaidFarrukh/smart-retry/pull/91))
+- `getLogFilePath()` returns `undefined` when a custom store is used, so its type is now
+  `string | undefined`. ([#74](https://github.com/AubaidFarrukh/smart-retry/pull/74))
+- Now tested on Node 20, 22 and 24. Node 18 is no longer tested. The `engines` range is
+  unchanged, so installing on Node 18 still works. ([#98](https://github.com/AubaidFarrukh/smart-retry/pull/98))
+
+### Fixed
+
+- A replay that fails again no longer adds a duplicate entry to the failure log.
+  ([#86](https://github.com/AubaidFarrukh/smart-retry/pull/86))
+- Axios replays keep `baseURL` and query `params`, and work with a new `body`.
+  ([#86](https://github.com/AubaidFarrukh/smart-retry/pull/86))
+- `execute()` no longer rejects when the function throws `undefined` or `null`.
+  ([#86](https://github.com/AubaidFarrukh/smart-retry/pull/86))
+- Cancelled requests are no longer retried, logged, or counted by the circuit breaker.
+  ([#87](https://github.com/AubaidFarrukh/smart-retry/pull/87))
+- A damaged log file is backed up instead of overwritten, and a crash mid-write can no
+  longer truncate the log. ([#88](https://github.com/AubaidFarrukh/smart-retry/pull/88))
+- 4xx responses other than 408 and 429 no longer open the circuit breaker.
+  ([#97](https://github.com/AubaidFarrukh/smart-retry/pull/97))
+
+### Documentation
+
+- Documented log rotation. ([#90](https://github.com/AubaidFarrukh/smart-retry/pull/90))
+- Clarified that `maxRetries` counts total attempts.
+  ([#84](https://github.com/AubaidFarrukh/smart-retry/pull/84), thanks @kandarlubis31)
+
 ## [1.4.0] - 2026-11-12
 
 ### Added
@@ -42,5 +86,6 @@ All notable changes to this project are documented here. The format is based on
   failures. For earlier releases, see the
   [commit history](https://github.com/AubaidFarrukh/smart-retry/commits/main).
 
+[1.5.0]: https://github.com/AubaidFarrukh/smart-retry/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AubaidFarrukh/smart-retry/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/AubaidFarrukh/smart-retry/compare/v1.2.0...v1.3.0
