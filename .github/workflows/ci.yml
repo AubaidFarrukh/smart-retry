@@ -11,7 +11,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node-version: ['18.x', '20.x', '22.x']
+        # Node 18 was dropped: it reached end-of-life in April 2025. Keep this list in
+        # sync with the required status checks in the branch protection rule for main.
+        node-version: ['20.x', '22.x', '24.x']
     steps:
       - uses: actions/checkout@v7
 
