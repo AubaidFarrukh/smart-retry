@@ -120,6 +120,19 @@ export function isAbortError(error: unknown): boolean {
   return name === 'AbortError' || name === 'CanceledError' || code === 'ERR_CANCELED';
 }
 
+/**
+ * True when the error carries a 4xx response other than 408 (timeout) or 429
+ * (rate limit). The service is up and rejected this particular request, so it
+ * says nothing bad about the service's health.
+ */
+export function isServiceAnswer(error: unknown): boolean {
+  const status = (error as { response?: { status?: unknown } } | null | undefined)?.response
+    ?.status;
+  return (
+    typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429
+  );
+}
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

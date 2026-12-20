@@ -358,6 +358,8 @@ try {
 client.getRetryManager().getCircuitState(); // 'closed' | 'open' | 'half-open'
 ```
 
+Only signs of an unhealthy service count as failures: network errors, timeouts, 5xx, 408 and 429. Other 4xx responses (such as 400, 401 or 404) mean the service is up and answered, so they reset the failure count instead.
+
 The circuit is scoped to the `RetryManager` instance (i.e. per client), not per URL — if a single client calls several different endpoints, failures across all of them count toward the same breaker. Create separate clients per endpoint if you need independent breakers.
 
 ## CLI
