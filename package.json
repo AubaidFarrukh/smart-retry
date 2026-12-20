@@ -1,7 +1,7 @@
 {
   "name": "@aubaid/smart-retry",
   "version": "1.5.0",
-  "description": "TypeScript retry library for HTTP requests with exponential/linear backoff, Axios and Fetch integrations, and automatic failure logging for later replay",
+  "description": "Retry Axios and Fetch requests with backoff, save the ones that still fail, and replay them later from code or the CLI. Includes a circuit breaker and TypeScript types.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "type": "commonjs",
@@ -52,7 +52,15 @@
     "typescript",
     "promise",
     "async-await",
-    "failure-logging"
+    "failure-logging",
+    "replay",
+    "failed-requests",
+    "dead-letter-queue",
+    "circuit-breaker",
+    "retry-after",
+    "webhook",
+    "axios",
+    "fetch"
   ],
   "author": "Aubaid Farrukh",
   "license": "MIT",
