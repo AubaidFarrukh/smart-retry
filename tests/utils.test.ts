@@ -1,3 +1,4 @@
+import { sanitizeLoggedHeaders } from '../src/utils';
 import {
   generateId,
   calculateDelay,
@@ -5,6 +6,8 @@ import {
   sleep,
   getErrorMessage,
   getStatusCode,
+  parseRetryAfter,
+  isAbortError,
 } from '../src/utils';
 
 describe('Utils', () => {
@@ -92,12 +95,73 @@ describe('Utils', () => {
     });
   });
 
+  describe('parseRetryAfter', () => {
+    it('parses delay in seconds to milliseconds', () => {
+      expect(parseRetryAfter('2')).toBe(2000);
+    });
+
+    it('parses an HTTP date into a delay', () => {
+      const now = Date.now();
+      const retryDate = new Date(now + 5000).toUTCString();
+
+      const delay = parseRetryAfter(retryDate);
+
+      expect(delay).toBeGreaterThanOrEqual(4000);
+      expect(delay).toBeLessThanOrEqual(5000);
+    });
+
+    it('returns undefined for an invalid Retry-After value', () => {
+      expect(parseRetryAfter('invalid')).toBeUndefined();
+    });
+
+    it('returns undefined for a non-integer delay in seconds', () => {
+      expect(parseRetryAfter('1.5')).toBeUndefined();
+    });
+
+    it('returns undefined for a negative delay in seconds', () => {
+      expect(parseRetryAfter('-2')).toBeUndefined();
+    });
+
+    it('returns undefined when Retry-After is missing', () => {
+      expect(parseRetryAfter(null)).toBeUndefined();
+    });
+
+    it('returns zero for an HTTP date in the past', () => {
+      const retryDate = new Date(Date.now() - 5000).toUTCString();
+
+      expect(parseRetryAfter(retryDate)).toBe(0);
+    });
+  });
+
   describe('defaultShouldRetry', () => {
     it('should retry on network errors', () => {
       expect(defaultShouldRetry({ code: 'ECONNREFUSED' })).toBe(true);
       expect(defaultShouldRetry({ code: 'ETIMEDOUT' })).toBe(true);
       expect(defaultShouldRetry({ code: 'ENOTFOUND' })).toBe(true);
       expect(defaultShouldRetry({ code: 'ECONNRESET' })).toBe(true);
+      expect(defaultShouldRetry({ code: 'ECONNABORTED' })).toBe(true);
+    });
+
+    it('should retry Node fetch network errors whose code is on `cause`', () => {
+      const fetchError = (code: string) =>
+        Object.assign(new TypeError('fetch failed'), { cause: { code } });
+
+      expect(defaultShouldRetry(fetchError('ECONNREFUSED'))).toBe(true);
+      expect(defaultShouldRetry(fetchError('ECONNRESET'))).toBe(true);
+      expect(defaultShouldRetry(fetchError('UND_ERR_CONNECT_TIMEOUT'))).toBe(true);
+      expect(defaultShouldRetry(fetchError('UND_ERR_SOCKET'))).toBe(true);
+      expect(defaultShouldRetry(fetchError('ERR_INVALID_URL'))).toBe(false);
+      expect(defaultShouldRetry(new TypeError('fetch failed'))).toBe(false);
+    });
+
+    it('should not retry a fetch network error for a non-idempotent method', () => {
+      const error = Object.assign(new TypeError('fetch failed'), {
+        cause: { code: 'ECONNREFUSED' },
+        config: { method: 'POST' },
+      });
+
+      expect(defaultShouldRetry(error)).toBe(false);
+      expect(defaultShouldRetry(error, true)).toBe(true);
     });
 
     it('should retry on 5xx errors', () => {
@@ -183,6 +247,21 @@ describe('Utils', () => {
     });
   });
 
+  describe('isAbortError', () => {
+    it('recognises fetch and axios cancellations', () => {
+      expect(isAbortError(new DOMException('aborted', 'AbortError'))).toBe(true);
+      expect(isAbortError({ name: 'CanceledError', code: 'ERR_CANCELED' })).toBe(true);
+      expect(isAbortError({ code: 'ERR_CANCELED' })).toBe(true);
+    });
+
+    it('does not treat timeouts or ordinary errors as cancellations', () => {
+      expect(isAbortError(new DOMException('timed out', 'TimeoutError'))).toBe(false);
+      expect(isAbortError(new TypeError('fetch failed'))).toBe(false);
+      expect(isAbortError({ code: 'ECONNABORTED' })).toBe(false);
+      expect(isAbortError(undefined)).toBe(false);
+    });
+  });
+
   describe('getStatusCode', () => {
     it('should extract status code from error', () => {
       const error = { response: { status: 404 } };
@@ -193,5 +272,39 @@ describe('Utils', () => {
       const error = new Error('Network error');
       expect(getStatusCode(error)).toBeUndefined();
     });
+  });
+});
+
+describe('sanitizeLoggedHeaders', () => {
+  it('drops transport headers case-insensitively and keeps the rest', () => {
+    expect(
+      sanitizeLoggedHeaders({
+        'Content-Type': 'application/json',
+        'content-length': '12',
+        'Transfer-Encoding': 'chunked',
+        Host: 'api.example.com',
+        Connection: 'keep-alive',
+        Accept: 'application/json',
+      })
+    ).toEqual({ 'Content-Type': 'application/json', Accept: 'application/json' });
+  });
+
+  it('reads AxiosHeaders-like objects through toJSON()', () => {
+    const axiosHeaders = {
+      toJSON: () => ({ 'Content-Type': 'application/json', 'Content-Length': '3' }),
+    };
+    expect(sanitizeLoggedHeaders(axiosHeaders)).toEqual({ 'Content-Type': 'application/json' });
+  });
+
+  it('skips empty values, joins arrays, and stringifies other values', () => {
+    expect(sanitizeLoggedHeaders({ a: undefined, b: null, c: false, d: ['x', 'y'], e: 5 })).toEqual(
+      { d: 'x, y', e: '5' }
+    );
+  });
+
+  it('returns undefined when there is nothing to keep', () => {
+    expect(sanitizeLoggedHeaders(undefined)).toBeUndefined();
+    expect(sanitizeLoggedHeaders('nope')).toBeUndefined();
+    expect(sanitizeLoggedHeaders({ 'Content-Length': '1' })).toBeUndefined();
   });
 });

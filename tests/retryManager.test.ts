@@ -36,6 +36,23 @@ describe('RetryManager', () => {
     expect(callCount).toBe(1);
   });
 
+  it('should still make one attempt when maxRetries is 0 or negative', async () => {
+    for (const maxRetries of [0, -1]) {
+      const zeroManager = new RetryManager({ maxRetries, delay: 1 }, TEST_LOG_PATH);
+      let calls = 0;
+
+      const result = await zeroManager.execute(async () => {
+        calls++;
+        throw new Error('boom');
+      });
+
+      expect(calls).toBe(1);
+      expect(result.success).toBe(false);
+      expect(result.attempts).toBe(1);
+      expect(result.error.message).toBe('boom');
+    }
+  });
+
   it('should retry on failure and eventually succeed', async () => {
     const fn = async () => {
       callCount++;
@@ -282,6 +299,51 @@ describe('RetryManager', () => {
 
       expect(result.success).toBe(true);
       expect(breakerManager.getCircuitState()).toBe('closed');
+    });
+  });
+
+  describe('cancelled requests', () => {
+    const fetchAbortError = () => new DOMException('This operation was aborted', 'AbortError');
+    const axiosCanceledError = () =>
+      Object.assign(new Error('canceled'), { name: 'CanceledError', code: 'ERR_CANCELED' });
+
+    it.each([
+      ['fetch AbortError', fetchAbortError],
+      ['axios CanceledError', axiosCanceledError],
+    ])('does not retry, log, or count a %s', async (_label, makeError) => {
+      const cancelManager = new RetryManager(
+        {
+          maxRetries: 3,
+          delay: 1,
+          shouldRetry: () => true, // even a retry-everything policy must not retry a cancel
+          circuitBreaker: { failureThreshold: 1 },
+        },
+        TEST_LOG_PATH
+      );
+      const cancelError = makeError();
+      let calls = 0;
+
+      const result = await cancelManager.execute(async () => {
+        calls++;
+        throw cancelError;
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe(cancelError);
+      expect(result.attempts).toBe(1);
+      expect(calls).toBe(1);
+      expect(await cancelManager.getFailedRequestCount()).toBe(0);
+      expect(cancelManager.getCircuitState()).toBe('closed');
+    });
+
+    it('still logs a timeout, which is a failure rather than a cancel', async () => {
+      const timeoutManager = new RetryManager({ maxRetries: 1 }, TEST_LOG_PATH);
+
+      await timeoutManager.execute(async () => {
+        throw new DOMException('The operation timed out', 'TimeoutError');
+      });
+
+      expect(await timeoutManager.getFailedRequestCount()).toBe(1);
     });
   });
 });

@@ -5,27 +5,68 @@ import {
   RetryableFunction,
   FailedRequest,
   FileStoreConfig,
+  FailureStore,
+  ExecuteOptions,
 } from './types';
 import { FileStore } from './fileStore';
 import { CircuitBreaker, CircuitState } from './circuitBreaker';
 import {
+  isAbortError,
+  isServiceAnswer,
   generateId,
   calculateDelay,
   defaultShouldRetry,
   sleep,
   getErrorMessage,
   getStatusCode,
+  parseRetryAfter,
+  sanitizeLoggedHeaders,
 } from './utils';
+
+const DEFAULT_MAX_DELAY_MS = 5 * 60 * 1000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+function isFailureStore(store: unknown): store is FailureStore {
+  if (typeof store !== 'object' || store === null) {
+    return false;
+  }
+  const candidate = store as Record<string, unknown>;
+  return (
+    typeof candidate.save === 'function' &&
+    typeof candidate.loadAll === 'function' &&
+    typeof candidate.findById === 'function' &&
+    typeof candidate.remove === 'function' &&
+    typeof candidate.clear === 'function' &&
+    typeof candidate.count === 'function'
+  );
+}
 
 export class RetryManager {
   private config: Required<RetryConfig>;
-  private store: FileStore;
+  private store: FailureStore;
   private circuitBreaker?: CircuitBreaker;
 
-  constructor(config: RetryConfig = {}, storePath?: string, storeConfig?: FileStoreConfig) {
+  /**
+   * Creates a new RetryManager instance.
+   *
+   * @param config - Optional retry configuration.
+   * @param storeOrPath - Optional custom FailureStore instance, or a file path
+   *   for the default FileStore.
+   * @param storeConfig - Optional file store configuration. FileStore-only:
+   *   must not be provided with a custom FailureStore.
+   */
+  constructor(
+    config: RetryConfig = {},
+    storeOrPath?: string | FailureStore,
+    storeConfig?: FileStoreConfig
+  ) {
     this.config = {
-      maxRetries: config.maxRetries ?? 3,
+      // Always make at least one attempt; 0 or negative values would otherwise
+      // skip the loop entirely and crash while logging an undefined error.
+      maxRetries: Math.max(1, config.maxRetries ?? 3),
       delay: config.delay ?? 2000,
+      // Timers longer than MAX_TIMER_MS fire immediately, so never exceed it.
+      maxDelay: Math.min(config.maxDelay ?? DEFAULT_MAX_DELAY_MS, MAX_TIMER_MS),
       backoff: config.backoff ?? 'exponential',
       shouldRetry: config.shouldRetry ?? ((error) => defaultShouldRetry(error, config.idempotent)),
       onRetry: config.onRetry ?? (() => {}),
@@ -34,14 +75,28 @@ export class RetryManager {
       circuitBreaker: config.circuitBreaker ?? {},
     };
 
-    this.store = new FileStore(storePath, storeConfig);
+    if (typeof storeOrPath === 'string' || storeOrPath === undefined) {
+      this.store = new FileStore(storeOrPath, storeConfig);
+    } else if (isFailureStore(storeOrPath)) {
+      if (storeConfig !== undefined) {
+        throw new Error(
+          'storeConfig is FileStore-only and cannot be used with a custom FailureStore'
+        );
+      }
+      this.store = storeOrPath;
+    } else {
+      throw new TypeError('Expected a string file path or a FailureStore instance');
+    }
 
     if (config.circuitBreaker) {
       this.circuitBreaker = new CircuitBreaker(config.circuitBreaker);
     }
   }
 
-  async execute<T>(fn: RetryableFunction<T>): Promise<RetryResult<T>> {
+  async execute<T>(
+    fn: RetryableFunction<T>,
+    options: ExecuteOptions = {}
+  ): Promise<RetryResult<T>> {
     if (this.circuitBreaker && !this.circuitBreaker.canAttempt()) {
       const error = new Error(
         'Circuit breaker is open — too many consecutive failures, failing fast'
@@ -78,17 +133,36 @@ export class RetryManager {
       } catch (error) {
         lastError = error;
 
+        // A request the caller cancelled isn't a failure: stop straight away,
+        // without retrying, logging it, or counting it against the circuit breaker.
+        if (isAbortError(error)) {
+          return {
+            success: false,
+            error,
+            attempts,
+            totalDuration: Date.now() - startTime,
+          };
+        }
+
         if (!this.config.shouldRetry(error)) {
           break;
         }
 
         if (attempts < this.config.maxRetries) {
-          const delay = calculateDelay(
-            this.config.delay,
-            attempts,
-            this.config.backoff,
-            this.config.jitter
-          );
+          const retryAfter = (error as any).response?.headers?.get?.('retry-after');
+          const retryAfterDelay = parseRetryAfter(retryAfter);
+
+          // The server won't be ready within the longest wait we allow.
+          if (retryAfterDelay !== undefined && retryAfterDelay > this.config.maxDelay) {
+            break;
+          }
+
+          const delay =
+            retryAfterDelay ??
+            Math.min(
+              calculateDelay(this.config.delay, attempts, this.config.backoff, this.config.jitter),
+              this.config.maxDelay
+            );
           this.config.onRetry(attempts, error);
           await sleep(delay);
         }
@@ -97,8 +171,14 @@ export class RetryManager {
 
     const totalDuration = Date.now() - startTime;
 
-    this.circuitBreaker?.recordFailure();
-    await this.logFailure(fn, lastError, attempts, totalDuration);
+    if (isServiceAnswer(lastError)) {
+      this.circuitBreaker?.recordSuccess();
+    } else {
+      this.circuitBreaker?.recordFailure();
+    }
+    if (options.logFailure ?? true) {
+      await this.logFailure(fn, lastError, attempts, totalDuration, options.describeRequest);
+    }
 
     return {
       success: false,
@@ -116,22 +196,28 @@ export class RetryManager {
     fn: RetryableFunction<any>,
     error: any,
     attempts: number,
-    totalDuration: number
+    totalDuration: number,
+    describeRequest?: ExecuteOptions['describeRequest']
   ): Promise<void> {
-    const failedRequest: FailedRequest = {
-      id: generateId(),
-      url: this.extractUrl(fn, error),
-      method: this.extractMethod(error),
-      headers: error.config?.headers,
-      body: error.config?.data,
-      error: getErrorMessage(error),
-      statusCode: getStatusCode(error),
-      attempts,
-      totalDuration,
-      timestamp: new Date().toISOString(),
-    };
+    try {
+      const failedRequest: FailedRequest = {
+        id: generateId(),
+        url: this.extractUrl(fn, error),
+        method: this.extractMethod(error),
+        headers: sanitizeLoggedHeaders(error.config?.headers),
+        body: error.config?.data,
+        error: getErrorMessage(error),
+        statusCode: getStatusCode(error),
+        attempts,
+        totalDuration,
+        timestamp: new Date().toISOString(),
+        ...describeRequest?.(error),
+      };
 
-    await this.store.save(failedRequest);
+      await this.store.save(failedRequest);
+    } catch {
+      // best-effort logging; ignore write failures
+    }
   }
 
   private extractUrl(fn: RetryableFunction<any>, error: any): string {
@@ -168,7 +254,14 @@ export class RetryManager {
     return this.store.count();
   }
 
-  getLogFilePath(): string {
-    return this.store.getFilePath();
+  /**
+   * Returns the file path where failures are logged, or undefined if using
+   * a non-file FailureStore.
+   */
+  getLogFilePath(): string | undefined {
+    if (this.store instanceof FileStore) {
+      return this.store.getFilePath();
+    }
+    return undefined;
   }
 }
