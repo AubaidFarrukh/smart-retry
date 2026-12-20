@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] - 2026-12-20
+
+### Added
+
+- `redactHeaders` option that keeps the values of `Authorization`, `Cookie`, `X-Api-Key` and
+  similar headers out of the failure log. Off by default. ([#106](https://github.com/AubaidFarrukh/smart-retry/pull/106))
+- `logBody: false` leaves request bodies out of the failure log. ([#106](https://github.com/AubaidFarrukh/smart-retry/pull/106))
+- `addHeaders` option for `replay()` and `replayAll()`, and a `--header` flag for the CLI. They
+  add or replace individual headers and keep the other saved ones. ([#106](https://github.com/AubaidFarrukh/smart-retry/pull/106))
+
+### Documentation
+
+- Explained that the log file isn't locked between processes, and how to avoid losing
+  entries. ([#106](https://github.com/AubaidFarrukh/smart-retry/pull/106))
+
 ## [1.5.1] - 2026-12-20
 
 ### Fixed
@@ -104,6 +119,7 @@ All notable changes to this project are documented here. The format is based on
   failures. For earlier releases, see the
   [commit history](https://github.com/AubaidFarrukh/smart-retry/commits/main).
 
+[1.6.0]: https://github.com/AubaidFarrukh/smart-retry/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/AubaidFarrukh/smart-retry/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/AubaidFarrukh/smart-retry/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AubaidFarrukh/smart-retry/compare/v1.3.0...v1.4.0
