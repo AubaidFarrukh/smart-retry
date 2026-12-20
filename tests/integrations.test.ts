@@ -659,3 +659,141 @@ describe('FetchRetry.replay', () => {
     expect(results.every((r) => r.success)).toBe(true);
   });
 });
+
+describe('replay keeps the failure log correct', () => {
+  const LOG_PATH = path.join(__dirname, 'replay-correctness-test.json');
+  const originalFetch = global.fetch;
+  const actualAxios = jest.requireActual('axios').default;
+
+  beforeEach(() => {
+    if (fs.existsSync(LOG_PATH)) {
+      fs.unlinkSync(LOG_PATH);
+    }
+    mockedAxios.request = jest.fn();
+    mockedAxios.getUri = jest.fn((config) => actualAxios.getUri(config));
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    if (fs.existsSync(LOG_PATH)) {
+      fs.unlinkSync(LOG_PATH);
+    }
+  });
+
+  const axiosServerError = (config: Record<string, unknown>) =>
+    Object.assign(new Error('Request failed with status code 503'), {
+      response: { status: 503, statusText: 'Service Unavailable' },
+      config,
+    });
+
+  it('FetchRetry: a replay that fails again does not add log entries', async () => {
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 503 })) as unknown as typeof fetch;
+    const fetchRetry = new FetchRetry({ maxRetries: 1 }, LOG_PATH);
+    const manager = fetchRetry.getRetryManager();
+
+    await expect(fetchRetry.get('https://api.example.com/status')).rejects.toThrow();
+    const [original] = await manager.getFailedRequests();
+
+    for (let run = 0; run < 3; run++) {
+      const results = await fetchRetry.replayAll();
+      expect(results).toEqual([expect.objectContaining({ id: original.id, success: false })]);
+    }
+
+    const after = await manager.getFailedRequests();
+    expect(after).toHaveLength(1);
+    expect(after[0].id).toBe(original.id);
+  });
+
+  it('AxiosRetry: a replay that fails again does not add log entries', async () => {
+    const config = { url: 'https://api.example.com/status', method: 'get', headers: {} };
+    mockedAxios.request.mockRejectedValue(axiosServerError(config));
+    const axiosRetry = new AxiosRetry({ maxRetries: 1 }, LOG_PATH);
+    const manager = axiosRetry.getRetryManager();
+
+    await expect(axiosRetry.get('https://api.example.com/status')).rejects.toThrow();
+    const [original] = await manager.getFailedRequests();
+
+    await expect(axiosRetry.replay(original.id)).rejects.toThrow();
+    await axiosRetry.replayAll();
+
+    const after = await manager.getFailedRequests();
+    expect(after).toHaveLength(1);
+    expect(after[0].id).toBe(original.id);
+  });
+
+  it('AxiosRetry: logs the full URL including baseURL and query params', async () => {
+    const config = {
+      url: '/users',
+      baseURL: 'https://api.example.com/v1',
+      params: { page: 2 },
+      method: 'get',
+      headers: {},
+    };
+    mockedAxios.request.mockRejectedValue(axiosServerError(config));
+    const axiosRetry = new AxiosRetry({ maxRetries: 1 }, LOG_PATH);
+
+    await expect(
+      axiosRetry.get('/users', { baseURL: 'https://api.example.com/v1', params: { page: 2 } })
+    ).rejects.toThrow();
+
+    const [failure] = await axiosRetry.getRetryManager().getFailedRequests();
+    expect(failure.url).toBe('https://api.example.com/v1/users?page=2');
+  });
+
+  it('AxiosRetry: does not log transport headers such as Content-Length', async () => {
+    const config = {
+      url: 'https://api.example.com/items/1',
+      method: 'put',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': '7',
+        Connection: 'keep-alive',
+        Authorization: 'Bearer abc',
+      },
+      data: '{"a":1}',
+    };
+    mockedAxios.request.mockRejectedValue(axiosServerError(config));
+    const axiosRetry = new AxiosRetry({ maxRetries: 1 }, LOG_PATH);
+
+    await expect(axiosRetry.put('https://api.example.com/items/1', { a: 1 })).rejects.toThrow();
+
+    const [failure] = await axiosRetry.getRetryManager().getFailedRequests();
+    expect(failure.headers).toEqual({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer abc',
+    });
+  });
+
+  it('AxiosRetry: replay drops a stale Content-Length logged by an older version', async () => {
+    fs.writeFileSync(
+      LOG_PATH,
+      JSON.stringify([
+        {
+          id: 'old-entry',
+          url: 'https://api.example.com/items/1',
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'Content-Length': '7' },
+          body: '{"a":1}',
+          error: 'Service Unavailable',
+          statusCode: 503,
+          attempts: 1,
+          totalDuration: 0,
+          timestamp: new Date().toISOString(),
+        },
+      ])
+    );
+    mockedAxios.request.mockResolvedValue({ data: {}, status: 200 });
+    const axiosRetry = new AxiosRetry({ maxRetries: 1 }, LOG_PATH);
+
+    await axiosRetry.replay('old-entry', { body: '{"much":"longer body"}' });
+
+    expect(mockedAxios.request).toHaveBeenLastCalledWith({
+      url: 'https://api.example.com/items/1',
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      data: '{"much":"longer body"}',
+    });
+  });
+});

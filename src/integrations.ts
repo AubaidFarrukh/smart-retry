@@ -2,8 +2,15 @@
 
 import type { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
 import { RetryManager } from './retryManager';
-import { RetryConfig, ReplayOptions, ReplayAllOptions, ReplayResult, FailureStore } from './types';
-import { isIdempotentMethod } from './utils';
+import {
+  RetryConfig,
+  ReplayOptions,
+  ReplayAllOptions,
+  ReplayResult,
+  FailureStore,
+  ExecuteOptions,
+} from './types';
+import { isIdempotentMethod, sanitizeLoggedHeaders } from './utils';
 
 function loadAxios(): AxiosInstance {
   try {
@@ -31,8 +38,23 @@ export class AxiosRetry {
   }
 
   async request<T = any>(config: AxiosRequestConfig): Promise<AxiosResponse<T>> {
-    const result = await this.retryManager.execute<AxiosResponse<T>>(() =>
-      this.axios.request(config)
+    return this.send<T>(config, {
+      // Log the full URL (baseURL + url + params) so the entry can be replayed as-is.
+      describeRequest: (error) => {
+        const failedConfig = (error as { config?: AxiosRequestConfig } | undefined)?.config;
+        const uri = this.axios.getUri?.(failedConfig ?? config);
+        return typeof uri === 'string' && uri ? { url: uri } : {};
+      },
+    });
+  }
+
+  private async send<T>(
+    config: AxiosRequestConfig,
+    executeOptions: ExecuteOptions
+  ): Promise<AxiosResponse<T>> {
+    const result = await this.retryManager.execute<AxiosResponse<T>>(
+      () => this.axios.request(config),
+      executeOptions
     );
 
     if (!result.success) {
@@ -92,12 +114,16 @@ export class AxiosRetry {
       );
     }
 
-    const response = await this.request<T>({
-      url: failed.url,
-      method: failed.method as AxiosRequestConfig['method'],
-      headers: options.headers ?? failed.headers,
-      data: options.body ?? failed.body,
-    });
+    // A failed replay keeps the original entry rather than logging a duplicate.
+    const response = await this.send<T>(
+      {
+        url: failed.url,
+        method: failed.method as AxiosRequestConfig['method'],
+        headers: options.headers ?? sanitizeLoggedHeaders(failed.headers),
+        data: options.body ?? failed.body,
+      },
+      { logFailure: false }
+    );
 
     if (options.removeOnSuccess ?? true) {
       await this.retryManager.removeFailedRequest(id);
@@ -232,6 +258,14 @@ export class FetchRetry {
   }
 
   async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    return this.send(input, init, {});
+  }
+
+  private async send(
+    input: RequestInfo | URL,
+    init: RequestInit | undefined,
+    executeOptions: ExecuteOptions
+  ): Promise<Response> {
     const request = isRequest(input) ? input : undefined;
     const requestConfig = {
       url: getRequestUrl(input),
@@ -260,7 +294,7 @@ export class FetchRetry {
         error.config = requestConfig;
         throw error;
       }
-    });
+    }, executeOptions);
 
     if (!result.success) {
       throw result.error;
@@ -307,11 +341,16 @@ export class FetchRetry {
       );
     }
 
-    const response = await this.fetch(failed.url, {
-      method: failed.method,
-      headers: options.headers ?? failed.headers,
-      body: options.body ?? failed.body,
-    });
+    // A failed replay keeps the original entry rather than logging a duplicate.
+    const response = await this.send(
+      failed.url,
+      {
+        method: failed.method,
+        headers: options.headers ?? sanitizeLoggedHeaders(failed.headers),
+        body: options.body ?? failed.body,
+      },
+      { logFailure: false }
+    );
 
     if (options.removeOnSuccess ?? true) {
       await this.retryManager.removeFailedRequest(id);

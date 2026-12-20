@@ -126,3 +126,38 @@ export function getErrorMessage(error: any): string {
 export function getStatusCode(error: any): number | undefined {
   return error.response?.status;
 }
+
+// Set by the HTTP client for one specific request and body; resending them on a
+// replay (especially with a different body) produces a malformed request.
+const TRANSPORT_HEADERS = new Set(['content-length', 'transfer-encoding', 'host', 'connection']);
+
+/**
+ * Turns request headers (a plain object or Axios's `AxiosHeaders`) into a plain
+ * string record that is safe to store and replay: transport headers such as
+ * `Content-Length` are dropped, and empty values are skipped.
+ */
+export function sanitizeLoggedHeaders(headers: unknown): Record<string, string> | undefined {
+  if (!headers || typeof headers !== 'object') {
+    return undefined;
+  }
+
+  const source =
+    typeof (headers as { toJSON?: unknown }).toJSON === 'function'
+      ? (headers as { toJSON: () => unknown }).toJSON()
+      : headers;
+
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
+    if (
+      value === undefined ||
+      value === null ||
+      value === false ||
+      TRANSPORT_HEADERS.has(key.toLowerCase())
+    ) {
+      continue;
+    }
+    result[key] = Array.isArray(value) ? value.join(', ') : String(value);
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined;
+}

@@ -113,6 +113,24 @@ export interface FailureStore {
 
 export type RetryableFunction<T> = () => Promise<T>;
 
+/** Per-call options for `RetryManager.execute()`. */
+export interface ExecuteOptions {
+  /**
+   * Save the request to the failure store if every attempt fails. Default: true.
+   * Replays pass `false`, so a replay that fails again doesn't add a duplicate
+   * entry (the original entry stays in the log).
+   */
+  logFailure?: boolean;
+  /**
+   * Overrides parts of what's saved to the failure log, derived from the final
+   * error. `AxiosRetry` uses this to record the full URL, including `baseURL`
+   * and query `params`, so the entry can be replayed.
+   */
+  describeRequest?: (
+    error: unknown
+  ) => Partial<Pick<FailedRequest, 'url' | 'method' | 'headers' | 'body'>>;
+}
+
 export interface ReplayOptions {
   /**
    * Non-idempotent methods (POST, PATCH) are refused by default, since the
