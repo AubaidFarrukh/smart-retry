@@ -2,9 +2,12 @@
 
 import fs from 'fs';
 import path from 'path';
-import { FailedRequest, FileStoreConfig } from './types';
+import { FailedRequest, FileStoreConfig, FailureStore } from './types';
 
-export class FileStore {
+const writeQueues = new Map<string, Promise<void>>();
+const noop = () => {};
+
+export class FileStore implements FailureStore {
   private filePath: string;
   private maxFileSizeBytes?: number;
   private maxFiles: number;
@@ -14,6 +17,17 @@ export class FileStore {
     this.maxFileSizeBytes = storeConfig?.maxFileSizeBytes;
     this.maxFiles = storeConfig?.maxFiles ?? 5;
     this.ensureFileExists();
+  }
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const key = path.resolve(this.filePath);
+    const tail = writeQueues.get(key) ?? Promise.resolve();
+    const run = tail.then(
+      () => operation(),
+      () => operation()
+    );
+    writeQueues.set(key, run.then(noop, noop));
+    return run;
   }
 
   private ensureFileExists(): void {
@@ -27,14 +41,70 @@ export class FileStore {
   }
 
   async save(request: FailedRequest): Promise<void> {
-    try {
-      this.rotateIfNeeded();
+    return this.enqueue(async () => {
+      try {
+        this.rotateIfNeeded();
 
-      const logs = await this.loadAll();
-      logs.push(request);
-      fs.writeFileSync(this.filePath, JSON.stringify(logs, null, 2), 'utf-8');
+        const logs = this.readForWrite();
+        logs.push(request);
+        this.writeLogs(logs);
+      } catch {
+        // best-effort logging; ignore write failures
+      }
+    });
+  }
+
+  /**
+   * Reads the current entries before a write. A missing file means an empty
+   * log, but a file that exists and can't be parsed as an array (e.g. a write
+   * cut short by a crash) is moved aside to `<name>.corrupt-<timestamp>.json`
+   * rather than silently overwritten, so its entries can still be recovered.
+   */
+  private readForWrite(): FailedRequest[] {
+    let content: string;
+    try {
+      content = fs.readFileSync(this.filePath, 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return [];
+      }
+      throw error;
+    }
+
+    try {
+      const parsed = JSON.parse(content);
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
     } catch {
-      // best-effort logging; ignore write failures
+      // fall through to back up the unreadable file
+    }
+
+    const dir = path.dirname(this.filePath);
+    const baseName = path.basename(this.filePath, '.json');
+    fs.renameSync(this.filePath, path.join(dir, `${baseName}.corrupt-${Date.now()}.json`));
+    return [];
+  }
+
+  /**
+   * Writes to a temporary file and renames it into place, so a crash mid-write
+   * can't leave a truncated log behind. Falls back to a direct write if the
+   * rename is refused (e.g. the file is held open by another process on Windows).
+   */
+  private writeLogs(logs: FailedRequest[]): void {
+    const content = JSON.stringify(logs, null, 2);
+    const tempPath = `${this.filePath}.${process.pid}.tmp`;
+
+    try {
+      fs.writeFileSync(tempPath, content, 'utf-8');
+      fs.renameSync(tempPath, this.filePath);
+    } catch {
+      try {
+        fs.unlinkSync(tempPath);
+      } catch {
+        // temp file may not exist
+      }
+      fs.writeFileSync(this.filePath, content, 'utf-8');
     }
   }
 
@@ -51,10 +121,13 @@ export class FileStore {
     }
   }
 
+  // Reads are intentionally unqueued: callers that await a write promise
+  // observe a consistent state, and fs.readFileSync is synchronous.
   async loadAll(): Promise<FailedRequest[]> {
     try {
       const content = fs.readFileSync(this.filePath, 'utf-8');
-      return JSON.parse(content);
+      const parsed = JSON.parse(content);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -66,27 +139,31 @@ export class FileStore {
   }
 
   async remove(id: string): Promise<boolean> {
-    try {
-      const logs = await this.loadAll();
-      const filtered = logs.filter((log) => log.id !== id);
+    return this.enqueue(async () => {
+      try {
+        const logs = await this.loadAll();
+        const filtered = logs.filter((log) => log.id !== id);
 
-      if (filtered.length === logs.length) {
+        if (filtered.length === logs.length) {
+          return false;
+        }
+
+        this.writeLogs(filtered);
+        return true;
+      } catch {
         return false;
       }
-
-      fs.writeFileSync(this.filePath, JSON.stringify(filtered, null, 2), 'utf-8');
-      return true;
-    } catch {
-      return false;
-    }
+    });
   }
 
   async clear(): Promise<void> {
-    try {
-      fs.writeFileSync(this.filePath, JSON.stringify([], null, 2), 'utf-8');
-    } catch {
-      // best-effort logging; ignore write failures
-    }
+    return this.enqueue(async () => {
+      try {
+        this.writeLogs([]);
+      } catch {
+        // best-effort logging; ignore write failures
+      }
+    });
   }
 
   async count(): Promise<number> {

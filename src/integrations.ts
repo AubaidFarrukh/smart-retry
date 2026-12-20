@@ -2,7 +2,15 @@
 
 import type { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
 import { RetryManager } from './retryManager';
-import { RetryConfig } from './types';
+import {
+  RetryConfig,
+  ReplayOptions,
+  ReplayAllOptions,
+  ReplayResult,
+  FailureStore,
+  ExecuteOptions,
+} from './types';
+import { isIdempotentMethod, sanitizeLoggedHeaders } from './utils';
 
 function loadAxios(): AxiosInstance {
   try {
@@ -18,14 +26,35 @@ export class AxiosRetry {
   private retryManager: RetryManager;
   private axios: AxiosInstance;
 
-  constructor(config?: RetryConfig, storePath?: string) {
-    this.retryManager = new RetryManager(config, storePath);
+  /**
+   * Creates an AxiosRetry instance with an optional custom FailureStore or log file path.
+   *
+   * @param config - Optional retry configuration.
+   * @param storeOrPath - Optional custom FailureStore instance or file path for the failure log.
+   */
+  constructor(config?: RetryConfig, storeOrPath?: string | FailureStore) {
+    this.retryManager = new RetryManager(config, storeOrPath);
     this.axios = loadAxios();
   }
 
   async request<T = any>(config: AxiosRequestConfig): Promise<AxiosResponse<T>> {
-    const result = await this.retryManager.execute<AxiosResponse<T>>(() =>
-      this.axios.request(config)
+    return this.send<T>(config, {
+      // Log the full URL (baseURL + url + params) so the entry can be replayed as-is.
+      describeRequest: (error) => {
+        const failedConfig = (error as { config?: AxiosRequestConfig } | undefined)?.config;
+        const uri = this.axios.getUri?.(failedConfig ?? config);
+        return typeof uri === 'string' && uri ? { url: uri } : {};
+      },
+    });
+  }
+
+  private async send<T>(
+    config: AxiosRequestConfig,
+    executeOptions: ExecuteOptions
+  ): Promise<AxiosResponse<T>> {
+    const result = await this.retryManager.execute<AxiosResponse<T>>(
+      () => this.axios.request(config),
+      executeOptions
     );
 
     if (!result.success) {
@@ -70,10 +99,91 @@ export class AxiosRetry {
   getRetryManager(): RetryManager {
     return this.retryManager;
   }
+
+  async replay<T = any>(id: string, options: ReplayOptions = {}): Promise<AxiosResponse<T>> {
+    const failed = await this.retryManager.getFailedRequest(id);
+
+    if (!failed) {
+      throw new Error(`No failed request found with id "${id}"`);
+    }
+
+    if (!options.force && !isIdempotentMethod(failed.method)) {
+      throw new Error(
+        `Refusing to replay a ${failed.method} request without force: true — it may have ` +
+          'already been processed by the server. Pass { force: true } if you are sure it is safe to retry.'
+      );
+    }
+
+    // A failed replay keeps the original entry rather than logging a duplicate.
+    const response = await this.send<T>(
+      {
+        url: failed.url,
+        method: failed.method as AxiosRequestConfig['method'],
+        headers: options.headers ?? sanitizeLoggedHeaders(failed.headers),
+        data: options.body ?? failed.body,
+      },
+      { logFailure: false }
+    );
+
+    if (options.removeOnSuccess ?? true) {
+      await this.retryManager.removeFailedRequest(id);
+    }
+
+    return response;
+  }
+
+  async replayAll(options: ReplayAllOptions = {}): Promise<ReplayResult[]> {
+    const failed = await this.retryManager.getFailedRequests();
+    const matching = failed.filter(
+      (request) =>
+        (!options.method || request.method === options.method.toUpperCase()) &&
+        (options.statusCode === undefined || request.statusCode === options.statusCode)
+    );
+
+    const results: ReplayResult[] = [];
+
+    for (const request of matching) {
+      if (options.dryRun) {
+        results.push({
+          id: request.id,
+          url: request.url,
+          method: request.method,
+          success: false,
+          skipped: true,
+        });
+        continue;
+      }
+
+      try {
+        await this.replay(request.id, options);
+        results.push({ id: request.id, url: request.url, method: request.method, success: true });
+      } catch (error) {
+        results.push({
+          id: request.id,
+          url: request.url,
+          method: request.method,
+          success: false,
+          error,
+        });
+      }
+    }
+
+    return results;
+  }
 }
 
-export function createAxiosRetry(config?: RetryConfig, storePath?: string): AxiosRetry {
-  return new AxiosRetry(config, storePath);
+/**
+ * Creates an Axios client with retry support and pluggable failure logging.
+ *
+ * @param config - Optional retry configuration.
+ * @param storeOrPath - Optional custom FailureStore instance or file path for the failure log.
+ * @returns An AxiosRetry instance.
+ */
+export function createAxiosRetry(
+  config?: RetryConfig,
+  storeOrPath?: string | FailureStore
+): AxiosRetry {
+  return new AxiosRetry(config, storeOrPath);
 }
 
 function isJsonSerializableBody(body: any): boolean {
@@ -109,6 +219,10 @@ function buildBodyInit(body: unknown, init?: RequestInit): RequestInit {
   };
 }
 
+function isRequest(input: RequestInfo | URL): input is Request {
+  return typeof Request !== 'undefined' && input instanceof Request;
+}
+
 function getRequestUrl(input: RequestInfo | URL): string {
   if (typeof input === 'string') {
     return input;
@@ -133,27 +247,44 @@ function normalizeHeaders(headers?: HeadersInit): Record<string, string> | undef
 export class FetchRetry {
   private retryManager: RetryManager;
 
-  constructor(config?: RetryConfig, storePath?: string) {
-    this.retryManager = new RetryManager(config, storePath);
+  /**
+   * Creates a FetchRetry instance with an optional custom FailureStore or log file path.
+   *
+   * @param config - Optional retry configuration.
+   * @param storeOrPath - Optional custom FailureStore instance or file path for the failure log.
+   */
+  constructor(config?: RetryConfig, storeOrPath?: string | FailureStore) {
+    this.retryManager = new RetryManager(config, storeOrPath);
   }
 
   async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    return this.send(input, init, {});
+  }
+
+  private async send(
+    input: RequestInfo | URL,
+    init: RequestInit | undefined,
+    executeOptions: ExecuteOptions
+  ): Promise<Response> {
+    const request = isRequest(input) ? input : undefined;
     const requestConfig = {
       url: getRequestUrl(input),
-      method: (init?.method || 'GET').toUpperCase(),
-      headers: normalizeHeaders(init?.headers),
+      method: (init?.method || request?.method || 'GET').toUpperCase(),
+      headers: normalizeHeaders(init?.headers ?? request?.headers),
       data: init?.body,
     };
 
     const result = await this.retryManager.execute<Response>(async () => {
       try {
-        const response = await fetch(input, init);
+        // A Request's body can only be read once, so give each attempt its own copy.
+        const response = await fetch(request ? request.clone() : input, init);
 
         if (!response.ok) {
           const error: any = new Error(`HTTP ${response.status}: ${response.statusText}`);
           error.response = {
             status: response.status,
             statusText: response.statusText,
+            headers: response.headers,
           };
           throw error;
         }
@@ -163,7 +294,7 @@ export class FetchRetry {
         error.config = requestConfig;
         throw error;
       }
-    });
+    }, executeOptions);
 
     if (!result.success) {
       throw result.error;
@@ -195,8 +326,89 @@ export class FetchRetry {
   getRetryManager(): RetryManager {
     return this.retryManager;
   }
+
+  async replay(id: string, options: ReplayOptions = {}): Promise<Response> {
+    const failed = await this.retryManager.getFailedRequest(id);
+
+    if (!failed) {
+      throw new Error(`No failed request found with id "${id}"`);
+    }
+
+    if (!options.force && !isIdempotentMethod(failed.method)) {
+      throw new Error(
+        `Refusing to replay a ${failed.method} request without force: true — it may have ` +
+          'already been processed by the server. Pass { force: true } if you are sure it is safe to retry.'
+      );
+    }
+
+    // A failed replay keeps the original entry rather than logging a duplicate.
+    const response = await this.send(
+      failed.url,
+      {
+        method: failed.method,
+        headers: options.headers ?? sanitizeLoggedHeaders(failed.headers),
+        body: options.body ?? failed.body,
+      },
+      { logFailure: false }
+    );
+
+    if (options.removeOnSuccess ?? true) {
+      await this.retryManager.removeFailedRequest(id);
+    }
+
+    return response;
+  }
+
+  async replayAll(options: ReplayAllOptions = {}): Promise<ReplayResult[]> {
+    const failed = await this.retryManager.getFailedRequests();
+    const matching = failed.filter(
+      (request) =>
+        (!options.method || request.method === options.method.toUpperCase()) &&
+        (options.statusCode === undefined || request.statusCode === options.statusCode)
+    );
+
+    const results: ReplayResult[] = [];
+
+    for (const request of matching) {
+      if (options.dryRun) {
+        results.push({
+          id: request.id,
+          url: request.url,
+          method: request.method,
+          success: false,
+          skipped: true,
+        });
+        continue;
+      }
+
+      try {
+        await this.replay(request.id, options);
+        results.push({ id: request.id, url: request.url, method: request.method, success: true });
+      } catch (error) {
+        results.push({
+          id: request.id,
+          url: request.url,
+          method: request.method,
+          success: false,
+          error,
+        });
+      }
+    }
+
+    return results;
+  }
 }
 
-export function createFetchRetry(config?: RetryConfig, storePath?: string): FetchRetry {
-  return new FetchRetry(config, storePath);
+/**
+ * Creates a Fetch client with retry support and pluggable failure logging.
+ *
+ * @param config - Optional retry configuration.
+ * @param storeOrPath - Optional custom FailureStore instance or file path for the failure log.
+ * @returns A FetchRetry instance.
+ */
+export function createFetchRetry(
+  config?: RetryConfig,
+  storeOrPath?: string | FailureStore
+): FetchRetry {
+  return new FetchRetry(config, storeOrPath);
 }

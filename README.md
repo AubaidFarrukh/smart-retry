@@ -17,6 +17,7 @@
 - [Quick Start](#quick-start)
 - [API Reference](#api-reference)
 - [Advanced Usage](#advanced-usage)
+- [CLI](#cli)
 - [How It Works](#how-it-works)
 - [Backoff Strategies](#backoff-strategies)
 - [FAQ](#faq)
@@ -41,7 +42,8 @@ Use it when you're calling flaky third-party APIs, internal services behind a lo
 - **Easy integration** with Axios and Fetch
 - **TypeScript support** with full type definitions
 - **Hooks and callbacks** for monitoring retry attempts
-- **Replay CLI** (coming soon) to retry failed requests
+- **Circuit breaker** to fail fast against a service that's fully down instead of retrying into it
+- **Replay failed requests** programmatically or via the `smart-retry replay` CLI
 
 ## Installation
 
@@ -117,7 +119,7 @@ Retry any async function.
 
 **Returns:** `Promise<RetryResult<T>>`
 
-### `createAxiosRetry(config?, storePath?)`
+### `createAxiosRetry(config?, storeOrPath?)`
 
 Create an Axios client with retry support.
 
@@ -129,7 +131,7 @@ Create an Axios client with retry support.
 - `delete(url, config?)`
 - `patch(url, data?, config?)`
 
-### `createFetchRetry(config?, storePath?)`
+### `createFetchRetry(config?, storeOrPath?)`
 
 Create a Fetch client with retry support.
 
@@ -146,12 +148,22 @@ Create a Fetch client with retry support.
 
 ```typescript
 interface RetryConfig {
-  maxRetries?: number; // Default: 3
+  maxRetries?: number; // Default: 3 — total attempts, including the first call
   delay?: number; // Default: 2000ms
+  maxDelay?: number; // Default: 300000ms (5 minutes) — longest wait between attempts
   backoff?: 'exponential' | 'linear' | 'none'; // Default: 'exponential'
   shouldRetry?: (error: any) => boolean;
   onRetry?: (attempt: number, error: any) => void;
   idempotent?: boolean; // Default: false — see "Which errors get retried by default?" below
+  jitter?: boolean | 'full' | 'equal'; // Default: false; true/'equal': 50-100%, 'full': 0-100%
+  circuitBreaker?: CircuitBreakerConfig; // Off by default — see "Circuit Breaker" below
+}
+
+interface CircuitBreakerConfig {
+  failureThreshold?: number; // Default: 5
+  cooldownMs?: number; // Default: 30000ms
+  onOpen?: () => void; // Called the moment the circuit trips open
+  onClose?: () => void; // Called the moment the circuit recovers to closed
 }
 ```
 
@@ -206,6 +218,174 @@ await manager.clearFailedRequests();
 const removed = await manager.removeFailedRequest('request-id');
 ```
 
+### Log Rotation
+
+The failure log grows without limit by default. Pass a `FileStoreConfig` as the third argument to `createRetryManager` to rotate it by size:
+
+```typescript
+import { createRetryManager } from '@aubaid/smart-retry';
+
+const manager = createRetryManager({ maxRetries: 3 }, './failures.json', {
+  maxFileSizeBytes: 5 * 1024 * 1024, // rotate once the log reaches 5 MB (default: never)
+  maxFiles: 5, // rotated files to keep (default: 5)
+});
+```
+
+When a failure is about to be saved and the log has reached `maxFileSizeBytes`, `failures.json` becomes `failures.1.json`, older files shift up (`.1` → `.2`), and the oldest is deleted once there are `maxFiles` of them.
+
+- `getFailedRequests()`, `replayAll()` and the CLI read only the current file. To replay an older one, pass its path, e.g. `--log ./failures.1.json`.
+- The log's folder must already exist; it isn't created for you, and logging is skipped if it's missing.
+- The size is checked before each save, so a file can end up slightly over the limit.
+- Rotation isn't available through `createAxiosRetry` or `createFetchRetry` yet.
+
+### Custom Failure Storage
+
+By default, exhausted failures are saved to `smart-retry-log.json` on disk using `FileStore`. You can provide a custom storage backend (such as an in-memory store, database, or external cache) by implementing the `FailureStore` interface:
+
+```typescript
+export interface FailureStore {
+  save(request: FailedRequest): Promise<void>;
+  loadAll(): Promise<FailedRequest[]>;
+  findById(id: string): Promise<FailedRequest | undefined>;
+  remove(id: string): Promise<boolean>;
+  clear(): Promise<void>;
+  count(): Promise<number>;
+}
+```
+
+Pass a custom store instance as the second argument to `createAxiosRetry`, `createFetchRetry`, `createRetryManager`, or directly to `new RetryManager(...)`:
+
+```typescript
+import { createFetchRetry, FailureStore, FailedRequest } from '@aubaid/smart-retry';
+
+class InMemoryStore implements FailureStore {
+  private requests: FailedRequest[] = [];
+
+  async save(request: FailedRequest): Promise<void> {
+    this.requests.push(request);
+  }
+
+  async loadAll(): Promise<FailedRequest[]> {
+    return [...this.requests];
+  }
+
+  async findById(id: string): Promise<FailedRequest | undefined> {
+    return this.requests.find((r) => r.id === id);
+  }
+
+  async remove(id: string): Promise<boolean> {
+    const prevCount = this.requests.length;
+    this.requests = this.requests.filter((r) => r.id !== id);
+    return this.requests.length < prevCount;
+  }
+
+  async clear(): Promise<void> {
+    this.requests = [];
+  }
+
+  async count(): Promise<number> {
+    return this.requests.length;
+  }
+}
+
+const store = new InMemoryStore();
+const client = createFetchRetry({ maxRetries: 3 }, store);
+// or: const manager = createRetryManager({ maxRetries: 3 }, store);
+// or: const manager = new RetryManager({ maxRetries: 3 }, store);
+```
+
+Key behaviors to note:
+
+- **Best-effort logging:** `RetryManager` wraps `store.save()` in a `try/catch`. If a custom store's `save()` rejects, the error is swallowed and will never cause `execute()` to throw. Read, remove, and count delegation methods (`getFailedRequests`, `getFailedRequest`, `removeFailedRequest`, `getFailedRequestCount`) still propagate errors to callers unchanged.
+- **Log file path:** Calling `getLogFilePath()` on a manager using a custom (non-file) store returns `undefined`.
+- **Concurrency:** Implementations own their concurrency safety for concurrent `save()` calls; read-modify-write stores must serialize internally.
+
+### Replay Failed Requests
+
+Failures are logged with everything needed to retry them later — so you don't have to just know something failed, you can actually re-fire it:
+
+```typescript
+const client = createAxiosRetry();
+
+// Replay one logged failure by id, using the stored url/headers/body
+const response = await client.replay('failed-request-id');
+
+// Replay every logged failure at once
+const results = await client.replayAll();
+// [{ id, url, method, success: true }, { id, url, method, success: false, error }, ...]
+```
+
+Non-idempotent requests (POST, PATCH) are refused by default — the original request may have already been processed by the server before it was logged as failed, so blindly replaying it risks duplicating a side effect (a double charge, a duplicate order). Pass `force: true` once you've confirmed it's safe:
+
+```typescript
+await client.replay('failed-request-id', { force: true });
+
+// replayAll supports the same options, plus filtering and a dry run:
+await client.replayAll({
+  method: 'GET',
+  statusCode: 503,
+  dryRun: true, // report what would be replayed without making any requests
+});
+```
+
+A successfully replayed request is removed from the failure log by default (`removeOnSuccess: true`); a failed replay keeps its original entry so it isn't lost, and doesn't add a second one, so running `replayAll()` repeatedly never grows the log.
+
+Logged headers leave out transport headers (`Content-Length`, `Transfer-Encoding`, `Host`, `Connection`), so a replay with a different `body` is still well-formed. Axios failures are logged with the full URL, including `baseURL` and query `params`.
+
+### Circuit Breaker
+
+Retrying with backoff is meant for transient blips — but if a service is fully down, retrying just keeps hammering it. Enabling a circuit breaker tracks consecutive failures and, once a threshold is hit, fails fast (no attempts made at all) for a cooldown period instead of retrying, then lets a single trial request through to check if the service has recovered:
+
+```typescript
+const client = createAxiosRetry({
+  maxRetries: 3,
+  circuitBreaker: {
+    failureThreshold: 5, // open the circuit after 5 consecutive failures
+    cooldownMs: 30000, // stay open for 30s before trying again
+    onOpen: () => alertOnCall('downstream service looks down'),
+    onClose: () => alertOnCall('downstream service recovered'),
+  },
+});
+
+try {
+  await client.get('https://flaky-api.com/data');
+} catch (error) {
+  if (error.circuitOpen) {
+    // failed instantly, no request was actually attempted
+  }
+}
+
+client.getRetryManager().getCircuitState(); // 'closed' | 'open' | 'half-open'
+```
+
+Only signs of an unhealthy service count as failures: network errors, timeouts, 5xx, 408 and 429. Other 4xx responses (such as 400, 401 or 404) mean the service is up and answered, so they reset the failure count instead.
+
+The circuit is scoped to the `RetryManager` instance (i.e. per client), not per URL — if a single client calls several different endpoints, failures across all of them count toward the same breaker. Create separate clients per endpoint if you need independent breakers.
+
+## CLI
+
+Installing smart-retry also installs a `smart-retry` CLI for inspecting and replaying a failure log from the command line — handy for replaying failures after a deploy or an incident, without writing a script:
+
+```bash
+# List logged failures
+npx smart-retry replay list
+npx smart-retry replay list --method POST --status 503
+npx smart-retry replay list --json
+
+# Replay one, by id
+npx smart-retry replay <id>
+npx smart-retry replay <id> --dry-run   # preview without making the request
+npx smart-retry replay <id> --force     # required for a logged POST/PATCH
+
+# Replay everything (optionally filtered)
+npx smart-retry replay --all
+npx smart-retry replay --all --method GET --status 503
+```
+
+By default it reads `smart-retry-log.json` in the current directory; pass `--log <path>` to point at a different file. The replay itself goes through the same retry/backoff machinery as the rest of the library — `--max-retries`, `--delay`, `--backoff`, and `--idempotent` configure that policy for the replay, same meaning as the matching `RetryConfig` options. Run `smart-retry replay --help` for the full list.
+
+The CLI replays over `fetch`, so it needs a Node version with built-in `fetch`, regardless of which client (`AxiosRetry` or `FetchRetry`) originally logged the failure. The package is tested on Node 20, 22 and 24. Older versions may still work but aren't tested.
+
 ## How It Works
 
 1. **Executes your function** with automatic retry on failure
@@ -216,28 +396,38 @@ const removed = await manager.removeFailedRequest('request-id');
 
 ## Backoff Strategies
 
+The delays below are the base values before jitter is applied. With `jitter: true`
+or `jitter: 'equal'`, each delay is randomized to 50–100% of the corresponding
+backoff delay. Use `jitter: 'full'` to randomize from 0–100%, spreading retries
+over the full interval. Omit `jitter` or pass `false` for deterministic delays.
+
+`maxRetries` counts attempts, not retries, so the tables below use the default
+`maxRetries: 3`: three attempts in total and therefore two delays. Raise
+`maxRetries` to get more attempts.
+
 **Exponential (default):**
 
 ```
-Attempt 1: 2s
-Attempt 2: 4s
-Attempt 3: 8s
-Attempt 4: 16s
+Attempt 1: runs immediately
+Attempt 2: 2s after attempt 1 fails
+Attempt 3: 4s after attempt 2 fails
 ```
 
 **Linear:**
 
 ```
-Attempt 1: 2s
-Attempt 2: 4s
-Attempt 3: 6s
-Attempt 4: 8s
+Attempt 1: runs immediately
+Attempt 2: 2s after attempt 1 fails
+Attempt 3: 4s after attempt 2 fails
 ```
+
+With only two delays, linear and exponential produce the same values; they
+diverge from the third delay (8s for exponential, 6s for linear).
 
 **None:**
 
 ```
-All attempts: 2s fixed delay
+Every retry waits 2s, so with the default maxRetries: 3 there are two 2s delays
 ```
 
 ## FAQ
@@ -251,14 +441,16 @@ The retry and backoff logic works anywhere. The failure-logging feature writes t
 **Which errors get retried by default?**
 Network errors (`ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`, `ECONNRESET`), HTTP 408, 429, and 5xx responses. 4xx client errors (except 408/429) and errors without a recognizable network/HTTP signal are not retried by default — override this with the `shouldRetry` config option.
 
+For Fetch requests, when a retryable response includes a valid `Retry-After` header, the server-provided delay takes precedence over the configured backoff delay. Both delay-seconds (for example, `Retry-After: 2`) and HTTP-date values are supported. If the header asks for longer than `maxDelay`, the request fails straight away with the original error instead of waiting.
+
 **Why isn't my POST/PATCH request retrying?**
 By design. If a POST or PATCH fails after the server may have already processed it (a lost response, a mid-request network drop), blindly retrying can cause a duplicate side effect — a double charge, a duplicate order, and so on. GET, PUT, DELETE, HEAD, and OPTIONS are safe to retry and do so by default; POST and PATCH don't, unless you pass `idempotent: true` in `RetryConfig` (e.g. because your endpoint is safe to call more than once, such as via an idempotency key) or supply your own `shouldRetry`.
 
 **Where does the failure log get written?**
-To `smart-retry-log.json` in the current working directory by default, or to a custom path passed as the second argument to `createAxiosRetry`/`createFetchRetry`/`createRetryManager`.
+To `smart-retry-log.json` in the current working directory by default, or to a custom path passed as the second argument to `createAxiosRetry`/`createFetchRetry`/`createRetryManager`. If a custom `FailureStore` is provided, failures are handled by that store instead of disk.
 
 **Is there a CLI to replay failed requests?**
-Not yet — failed requests are logged with enough detail (URL, method, headers, body) to replay manually via `getFailedRequests()`. A replay CLI is planned.
+Yes — see the [CLI](#cli) section above (`npx smart-retry replay`), or use `replay()`/`replayAll()` programmatically (see [Replay Failed Requests](#replay-failed-requests)).
 
 ## Contributing
 
