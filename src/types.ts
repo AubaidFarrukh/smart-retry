@@ -48,6 +48,12 @@ export interface FailedRequest {
   method: string;
   headers?: Record<string, string>;
   body?: any;
+  /**
+   * Set when the body can't be stored as JSON (`FormData`, `Blob`, binary data,
+   * `URLSearchParams` or a stream). Unless the store kept the original object,
+   * `replay()` refuses the entry until the body is passed again.
+   */
+  bodyNotSerializable?: boolean;
   error: string;
   statusCode?: number;
   attempts: number;

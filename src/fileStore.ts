@@ -46,7 +46,8 @@ export class FileStore implements FailureStore {
         this.rotateIfNeeded();
 
         const logs = this.readForWrite();
-        logs.push(request);
+        // The body would be written as junk such as `{}`, or fail the whole write.
+        logs.push(request.bodyNotSerializable ? { ...request, body: undefined } : request);
         this.writeLogs(logs);
       } catch {
         // best-effort logging; ignore write failures
