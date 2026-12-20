@@ -218,6 +218,26 @@ await manager.clearFailedRequests();
 const removed = await manager.removeFailedRequest('request-id');
 ```
 
+### Log Rotation
+
+The failure log grows without limit by default. Pass a `FileStoreConfig` as the third argument to `createRetryManager` to rotate it by size:
+
+```typescript
+import { createRetryManager } from '@aubaid/smart-retry';
+
+const manager = createRetryManager({ maxRetries: 3 }, './failures.json', {
+  maxFileSizeBytes: 5 * 1024 * 1024, // rotate once the log reaches 5 MB (default: never)
+  maxFiles: 5, // rotated files to keep (default: 5)
+});
+```
+
+When a failure is about to be saved and the log has reached `maxFileSizeBytes`, `failures.json` becomes `failures.1.json`, older files shift up (`.1` → `.2`), and the oldest is deleted once there are `maxFiles` of them.
+
+- `getFailedRequests()`, `replayAll()` and the CLI read only the current file. To replay an older one, pass its path, e.g. `--log ./failures.1.json`.
+- The log's folder must already exist; it isn't created for you, and logging is skipped if it's missing.
+- The size is checked before each save, so a file can end up slightly over the limit.
+- Rotation isn't available through `createAxiosRetry` or `createFetchRetry` yet.
+
 ### Custom Failure Storage
 
 By default, exhausted failures are saved to `smart-retry-log.json` on disk using `FileStore`. You can provide a custom storage backend (such as an in-memory store, database, or external cache) by implementing the `FailureStore` interface:
@@ -308,7 +328,9 @@ await client.replayAll({
 });
 ```
 
-A successfully replayed request is removed from the failure log by default (`removeOnSuccess: true`); a failed replay stays logged so it isn't lost.
+A successfully replayed request is removed from the failure log by default (`removeOnSuccess: true`); a failed replay keeps its original entry so it isn't lost, and doesn't add a second one, so running `replayAll()` repeatedly never grows the log.
+
+Logged headers leave out transport headers (`Content-Length`, `Transfer-Encoding`, `Host`, `Connection`), so a replay with a different `body` is still well-formed. Axios failures are logged with the full URL, including `baseURL` and query `params`.
 
 ### Circuit Breaker
 

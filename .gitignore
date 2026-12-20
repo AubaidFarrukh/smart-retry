@@ -3,7 +3,7 @@ dist/
 *.log
 .DS_Store
 .env
-smart-retry-log.json
+smart-retry-log*.json
 test-logs.json
 *.tsbuildinfo
 coverage/

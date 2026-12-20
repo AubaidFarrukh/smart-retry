@@ -6,10 +6,12 @@ import {
   FailedRequest,
   FileStoreConfig,
   FailureStore,
+  ExecuteOptions,
 } from './types';
 import { FileStore } from './fileStore';
 import { CircuitBreaker, CircuitState } from './circuitBreaker';
 import {
+  isAbortError,
   generateId,
   calculateDelay,
   defaultShouldRetry,
@@ -17,6 +19,7 @@ import {
   getErrorMessage,
   getStatusCode,
   parseRetryAfter,
+  sanitizeLoggedHeaders,
 } from './utils';
 
 const DEFAULT_MAX_DELAY_MS = 5 * 60 * 1000;
@@ -89,7 +92,10 @@ export class RetryManager {
     }
   }
 
-  async execute<T>(fn: RetryableFunction<T>): Promise<RetryResult<T>> {
+  async execute<T>(
+    fn: RetryableFunction<T>,
+    options: ExecuteOptions = {}
+  ): Promise<RetryResult<T>> {
     if (this.circuitBreaker && !this.circuitBreaker.canAttempt()) {
       const error = new Error(
         'Circuit breaker is open — too many consecutive failures, failing fast'
@@ -126,6 +132,17 @@ export class RetryManager {
       } catch (error) {
         lastError = error;
 
+        // A request the caller cancelled isn't a failure: stop straight away,
+        // without retrying, logging it, or counting it against the circuit breaker.
+        if (isAbortError(error)) {
+          return {
+            success: false,
+            error,
+            attempts,
+            totalDuration: Date.now() - startTime,
+          };
+        }
+
         if (!this.config.shouldRetry(error)) {
           break;
         }
@@ -154,7 +171,9 @@ export class RetryManager {
     const totalDuration = Date.now() - startTime;
 
     this.circuitBreaker?.recordFailure();
-    await this.logFailure(fn, lastError, attempts, totalDuration);
+    if (options.logFailure ?? true) {
+      await this.logFailure(fn, lastError, attempts, totalDuration, options.describeRequest);
+    }
 
     return {
       success: false,
@@ -172,22 +191,24 @@ export class RetryManager {
     fn: RetryableFunction<any>,
     error: any,
     attempts: number,
-    totalDuration: number
+    totalDuration: number,
+    describeRequest?: ExecuteOptions['describeRequest']
   ): Promise<void> {
-    const failedRequest: FailedRequest = {
-      id: generateId(),
-      url: this.extractUrl(fn, error),
-      method: this.extractMethod(error),
-      headers: error.config?.headers,
-      body: error.config?.data,
-      error: getErrorMessage(error),
-      statusCode: getStatusCode(error),
-      attempts,
-      totalDuration,
-      timestamp: new Date().toISOString(),
-    };
-
     try {
+      const failedRequest: FailedRequest = {
+        id: generateId(),
+        url: this.extractUrl(fn, error),
+        method: this.extractMethod(error),
+        headers: sanitizeLoggedHeaders(error.config?.headers),
+        body: error.config?.data,
+        error: getErrorMessage(error),
+        statusCode: getStatusCode(error),
+        attempts,
+        totalDuration,
+        timestamp: new Date().toISOString(),
+        ...describeRequest?.(error),
+      };
+
       await this.store.save(failedRequest);
     } catch {
       // best-effort logging; ignore write failures

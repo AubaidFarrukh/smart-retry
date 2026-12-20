@@ -45,13 +45,67 @@ export class FileStore implements FailureStore {
       try {
         this.rotateIfNeeded();
 
-        const logs = await this.loadAll();
+        const logs = this.readForWrite();
         logs.push(request);
-        fs.writeFileSync(this.filePath, JSON.stringify(logs, null, 2), 'utf-8');
+        this.writeLogs(logs);
       } catch {
         // best-effort logging; ignore write failures
       }
     });
+  }
+
+  /**
+   * Reads the current entries before a write. A missing file means an empty
+   * log, but a file that exists and can't be parsed as an array (e.g. a write
+   * cut short by a crash) is moved aside to `<name>.corrupt-<timestamp>.json`
+   * rather than silently overwritten, so its entries can still be recovered.
+   */
+  private readForWrite(): FailedRequest[] {
+    let content: string;
+    try {
+      content = fs.readFileSync(this.filePath, 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return [];
+      }
+      throw error;
+    }
+
+    try {
+      const parsed = JSON.parse(content);
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      // fall through to back up the unreadable file
+    }
+
+    const dir = path.dirname(this.filePath);
+    const baseName = path.basename(this.filePath, '.json');
+    fs.renameSync(this.filePath, path.join(dir, `${baseName}.corrupt-${Date.now()}.json`));
+    return [];
+  }
+
+  /**
+   * Writes to a temporary file and renames it into place, so a crash mid-write
+   * can't leave a truncated log behind. Falls back to a direct write if the
+   * rename is refused (e.g. the file is held open by another process on Windows).
+   */
+  private writeLogs(logs: FailedRequest[]): void {
+    const content = JSON.stringify(logs, null, 2);
+    const tempPath = `${this.filePath}.${process.pid}.tmp`;
+
+    try {
+      fs.writeFileSync(tempPath, content, 'utf-8');
+      fs.renameSync(tempPath, this.filePath);
+    } catch {
+      try {
+        fs.unlinkSync(tempPath);
+      } catch {
+        // temp file may not exist
+      }
+      fs.writeFileSync(this.filePath, content, 'utf-8');
+    }
   }
 
   private rotateIfNeeded(): void {
@@ -72,7 +126,8 @@ export class FileStore implements FailureStore {
   async loadAll(): Promise<FailedRequest[]> {
     try {
       const content = fs.readFileSync(this.filePath, 'utf-8');
-      return JSON.parse(content);
+      const parsed = JSON.parse(content);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -93,7 +148,7 @@ export class FileStore implements FailureStore {
           return false;
         }
 
-        fs.writeFileSync(this.filePath, JSON.stringify(filtered, null, 2), 'utf-8');
+        this.writeLogs(filtered);
         return true;
       } catch {
         return false;
@@ -104,7 +159,7 @@ export class FileStore implements FailureStore {
   async clear(): Promise<void> {
     return this.enqueue(async () => {
       try {
-        fs.writeFileSync(this.filePath, JSON.stringify([], null, 2), 'utf-8');
+        this.writeLogs([]);
       } catch {
         // best-effort logging; ignore write failures
       }
