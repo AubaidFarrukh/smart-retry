@@ -10,6 +10,7 @@ import {
 } from './types';
 import { FileStore } from './fileStore';
 import { CircuitBreaker, CircuitState } from './circuitBreaker';
+import { survivesJson } from './loggedBody';
 import {
   isAbortError,
   isServiceAnswer,
@@ -213,6 +214,10 @@ export class RetryManager {
         timestamp: new Date().toISOString(),
         ...describeRequest?.(error),
       };
+
+      if (!survivesJson(failedRequest.body)) {
+        failedRequest.bodyNotSerializable = true;
+      }
 
       await this.store.save(failedRequest);
     } catch {

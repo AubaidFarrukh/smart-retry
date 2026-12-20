@@ -332,6 +332,12 @@ A successfully replayed request is removed from the failure log by default (`rem
 
 Logged headers leave out transport headers (`Content-Length`, `Transfer-Encoding`, `Host`, `Connection`), so a replay with a different `body` is still well-formed. Axios failures are logged with the full URL, including `baseURL` and query `params`.
 
+The log is JSON, so it can't hold `FormData`, `Blob`, binary, stream, `URLSearchParams` (with Fetch) or `Request` object bodies. Those entries have `bodyNotSerializable: true`, and `replay()` refuses them rather than sending the wrong body. Pass the original body to replay one:
+
+```typescript
+await client.replay('failed-request-id', { force: true, body: formData });
+```
+
 ### Circuit Breaker
 
 Retrying with backoff is meant for transient blips — but if a service is fully down, retrying just keeps hammering it. Enabling a circuit breaker tracks consecutive failures and, once a threshold is hit, fails fast (no attempts made at all) for a cooldown period instead of retrying, then lets a single trial request through to check if the service has recovered:

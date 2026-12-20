@@ -10,7 +10,8 @@ import {
   FailureStore,
   ExecuteOptions,
 } from './types';
-import { isIdempotentMethod, sanitizeLoggedHeaders } from './utils';
+import { getReplayPayload } from './loggedBody';
+import { isIdempotentMethod } from './utils';
 
 function loadAxios(): AxiosInstance {
   try {
@@ -114,13 +115,15 @@ export class AxiosRetry {
       );
     }
 
+    const { headers, body } = getReplayPayload(failed, options);
+
     // A failed replay keeps the original entry rather than logging a duplicate.
     const response = await this.send<T>(
       {
         url: failed.url,
         method: failed.method as AxiosRequestConfig['method'],
-        headers: options.headers ?? sanitizeLoggedHeaders(failed.headers),
-        data: options.body ?? failed.body,
+        headers,
+        data: body,
       },
       { logFailure: false }
     );
@@ -271,7 +274,7 @@ export class FetchRetry {
       url: getRequestUrl(input),
       method: (init?.method || request?.method || 'GET').toUpperCase(),
       headers: normalizeHeaders(init?.headers ?? request?.headers),
-      data: init?.body,
+      data: init?.body ?? request?.body ?? undefined,
     };
 
     const result = await this.retryManager.execute<Response>(async () => {
@@ -341,13 +344,15 @@ export class FetchRetry {
       );
     }
 
+    const { headers, body } = getReplayPayload(failed, options);
+
     // A failed replay keeps the original entry rather than logging a duplicate.
     const response = await this.send(
       failed.url,
       {
         method: failed.method,
-        headers: options.headers ?? sanitizeLoggedHeaders(failed.headers),
-        body: options.body ?? failed.body,
+        headers,
+        body,
       },
       { logFailure: false }
     );
