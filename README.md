@@ -384,7 +384,7 @@ npx smart-retry replay --all --method GET --status 503
 
 By default it reads `smart-retry-log.json` in the current directory; pass `--log <path>` to point at a different file. The replay itself goes through the same retry/backoff machinery as the rest of the library — `--max-retries`, `--delay`, `--backoff`, and `--idempotent` configure that policy for the replay, same meaning as the matching `RetryConfig` options. Run `smart-retry replay --help` for the full list.
 
-The CLI replays over `fetch`, so it requires Node 18 or later regardless of which client (`AxiosRetry` or `FetchRetry`) originally logged the failure — the retry/backoff/circuit-breaker library code itself still supports Node 14+.
+The CLI replays over `fetch`, so it needs a Node version with built-in `fetch`, regardless of which client (`AxiosRetry` or `FetchRetry`) originally logged the failure. The package is tested on Node 20, 22 and 24. Older versions may still work but aren't tested.
 
 ## How It Works
 
