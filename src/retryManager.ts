@@ -12,6 +12,7 @@ import { FileStore } from './fileStore';
 import { CircuitBreaker, CircuitState } from './circuitBreaker';
 import {
   isAbortError,
+  isServiceAnswer,
   generateId,
   calculateDelay,
   defaultShouldRetry,
@@ -170,7 +171,11 @@ export class RetryManager {
 
     const totalDuration = Date.now() - startTime;
 
-    this.circuitBreaker?.recordFailure();
+    if (isServiceAnswer(lastError)) {
+      this.circuitBreaker?.recordSuccess();
+    } else {
+      this.circuitBreaker?.recordFailure();
+    }
     if (options.logFailure ?? true) {
       await this.logFailure(fn, lastError, attempts, totalDuration, options.describeRequest);
     }
