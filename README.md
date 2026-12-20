@@ -148,8 +148,9 @@ Create a Fetch client with retry support.
 
 ```typescript
 interface RetryConfig {
-  maxRetries?: number; // Default: 3
+  maxRetries?: number; // Default: 3 — total attempts, including the first call
   delay?: number; // Default: 2000ms
+  maxDelay?: number; // Default: 300000ms (5 minutes) — longest wait between attempts
   backoff?: 'exponential' | 'linear' | 'none'; // Default: 'exponential'
   shouldRetry?: (error: any) => boolean;
   onRetry?: (attempt: number, error: any) => void;
@@ -216,6 +217,26 @@ await manager.clearFailedRequests();
 
 const removed = await manager.removeFailedRequest('request-id');
 ```
+
+### Log Rotation
+
+The failure log grows without limit by default. Pass a `FileStoreConfig` as the third argument to `createRetryManager` to rotate it by size:
+
+```typescript
+import { createRetryManager } from '@aubaid/smart-retry';
+
+const manager = createRetryManager({ maxRetries: 3 }, './failures.json', {
+  maxFileSizeBytes: 5 * 1024 * 1024, // rotate once the log reaches 5 MB (default: never)
+  maxFiles: 5, // rotated files to keep (default: 5)
+});
+```
+
+When a failure is about to be saved and the log has reached `maxFileSizeBytes`, `failures.json` becomes `failures.1.json`, older files shift up (`.1` → `.2`), and the oldest is deleted once there are `maxFiles` of them.
+
+- `getFailedRequests()`, `replayAll()` and the CLI read only the current file. To replay an older one, pass its path, e.g. `--log ./failures.1.json`.
+- The log's folder must already exist; it isn't created for you, and logging is skipped if it's missing.
+- The size is checked before each save, so a file can end up slightly over the limit.
+- Rotation isn't available through `createAxiosRetry` or `createFetchRetry` yet.
 
 ### Custom Failure Storage
 
@@ -337,6 +358,8 @@ try {
 client.getRetryManager().getCircuitState(); // 'closed' | 'open' | 'half-open'
 ```
 
+Only signs of an unhealthy service count as failures: network errors, timeouts, 5xx, 408 and 429. Other 4xx responses (such as 400, 401 or 404) mean the service is up and answered, so they reset the failure count instead.
+
 The circuit is scoped to the `RetryManager` instance (i.e. per client), not per URL — if a single client calls several different endpoints, failures across all of them count toward the same breaker. Create separate clients per endpoint if you need independent breakers.
 
 ## CLI
@@ -375,28 +398,33 @@ The CLI replays over `fetch`, so it requires Node 18 or later regardless of whic
 
 The delays below are the base values before jitter is applied. With `jitter: true`, each delay is randomized to 50–100% of the corresponding backoff delay.
 
+`maxRetries` counts attempts, not retries, so the tables below use the default
+`maxRetries: 3`: three attempts in total and therefore two delays. Raise
+`maxRetries` to get more attempts.
+
 **Exponential (default):**
 
 ```
-Attempt 1: 2s
-Attempt 2: 4s
-Attempt 3: 8s
-Attempt 4: 16s
+Attempt 1: runs immediately
+Attempt 2: 2s after attempt 1 fails
+Attempt 3: 4s after attempt 2 fails
 ```
 
 **Linear:**
 
 ```
-Attempt 1: 2s
-Attempt 2: 4s
-Attempt 3: 6s
-Attempt 4: 8s
+Attempt 1: runs immediately
+Attempt 2: 2s after attempt 1 fails
+Attempt 3: 4s after attempt 2 fails
 ```
+
+With only two delays, linear and exponential produce the same values; they
+diverge from the third delay (8s for exponential, 6s for linear).
 
 **None:**
 
 ```
-All attempts: 2s fixed delay
+Every retry waits 2s, so with the default maxRetries: 3 there are two 2s delays
 ```
 
 ## FAQ
@@ -410,7 +438,7 @@ The retry and backoff logic works anywhere. The failure-logging feature writes t
 **Which errors get retried by default?**
 Network errors (`ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`, `ECONNRESET`), HTTP 408, 429, and 5xx responses. 4xx client errors (except 408/429) and errors without a recognizable network/HTTP signal are not retried by default — override this with the `shouldRetry` config option.
 
-For Fetch requests, when a retryable response includes a valid `Retry-After` header, the server-provided delay takes precedence over the configured backoff delay. Both delay-seconds (for example, `Retry-After: 2`) and HTTP-date values are supported.
+For Fetch requests, when a retryable response includes a valid `Retry-After` header, the server-provided delay takes precedence over the configured backoff delay. Both delay-seconds (for example, `Retry-After: 2`) and HTTP-date values are supported. If the header asks for longer than `maxDelay`, the request fails straight away with the original error instead of waiting.
 
 **Why isn't my POST/PATCH request retrying?**
 By design. If a POST or PATCH fails after the server may have already processed it (a lost response, a mid-request network drop), blindly retrying can cause a duplicate side effect — a double charge, a duplicate order, and so on. GET, PUT, DELETE, HEAD, and OPTIONS are safe to retry and do so by default; POST and PATCH don't, unless you pass `idempotent: true` in `RetryConfig` (e.g. because your endpoint is safe to call more than once, such as via an idempotency key) or supply your own `shouldRetry`.
