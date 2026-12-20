@@ -17,5 +17,5 @@ instead, with:
 ## Failure logs can contain sensitive data
 
 Failed requests are saved with their headers and body so they can be replayed. Treat the
-log file as sensitive: keep it out of version control (`smart-retry-log*.json` in your
+log file as sensitive: set `redactHeaders: true` to hide credentials in headers, keep it out of version control (`smart-retry-log*.json` in your
 `.gitignore`) and restrict who can read it.

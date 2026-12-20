@@ -40,6 +40,21 @@ export interface RetryConfig {
    * Off by default; pass an object (even `{}`) to enable with defaults.
    */
   circuitBreaker?: CircuitBreakerConfig;
+  /**
+   * Replaces the values of sensitive headers with `[REDACTED]` in the failure
+   * log. `true` covers common ones such as `Authorization`, `Cookie` and
+   * `X-Api-Key`; pass an array to cover more names as well. A redacted request
+   * can only be replayed if you pass those headers again.
+   * Doesn't affect the URL or the body.
+   * Default: false
+   */
+  redactHeaders?: boolean | string[];
+  /**
+   * Save request bodies to the failure log. With `false`, a request that had a
+   * body can only be replayed if you pass the body again.
+   * Default: true
+   */
+  logBody?: boolean;
 }
 
 export interface FailedRequest {
@@ -54,6 +69,8 @@ export interface FailedRequest {
    * `replay()` refuses the entry until the body is passed again.
    */
   bodyNotSerializable?: boolean;
+  /** Set when the request had a body that wasn't saved because `logBody` is `false`. */
+  bodyOmitted?: boolean;
   error: string;
   statusCode?: number;
   attempts: number;
@@ -160,8 +177,13 @@ export interface ReplayOptions {
   force?: boolean;
   /** Remove the entry from the failure log once replayed successfully. Default: true */
   removeOnSuccess?: boolean;
-  /** Override the logged headers for this replay only. */
+  /** Replace all the logged headers for this replay only. */
   headers?: Record<string, string>;
+  /**
+   * Add or replace individual headers for this replay only, keeping the other
+   * logged ones. Use this to pass back headers hidden by `redactHeaders`.
+   */
+  addHeaders?: Record<string, string>;
   /** Override the logged body for this replay only. */
   body?: any;
 }

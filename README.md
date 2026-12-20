@@ -60,7 +60,7 @@ Retries handle short outages. When an outage lasts longer than your retries, mos
 
 It suits webhooks, third-party APIs, scheduled jobs and any other call where losing a request matters. JSON and text bodies are saved in full; for file uploads and other binary bodies, [you pass the body again](#replay-failed-requests) when you replay.
 
-> **Note:** saved requests include headers and bodies, which can contain access tokens or personal data. Keep the log file private and out of version control. Hiding credentials automatically is planned in [#77](https://github.com/AubaidFarrukh/smart-retry/issues/77).
+> **Note:** saved requests include headers and bodies, which can contain access tokens or personal data. Set `redactHeaders: true` to [keep credentials out of the log](#keep-credentials-out-of-the-log), and keep the file private and out of version control.
 
 ## Comparison
 
@@ -200,6 +200,8 @@ interface RetryConfig {
   idempotent?: boolean; // Default: false — see "Which errors get retried by default?" below
   jitter?: boolean | 'full' | 'equal'; // Default: false; true/'equal': 50-100%, 'full': 0-100%
   circuitBreaker?: CircuitBreakerConfig; // Off by default — see "Circuit Breaker" below
+  redactHeaders?: boolean | string[]; // Default: false — see "Keep Credentials Out of the Log" below
+  logBody?: boolean; // Default: true — false leaves request bodies out of the failure log
 }
 
 interface CircuitBreakerConfig {
@@ -260,6 +262,38 @@ await manager.clearFailedRequests();
 
 const removed = await manager.removeFailedRequest('request-id');
 ```
+
+### Keep Credentials Out of the Log
+
+By default, headers and bodies are saved exactly as they were sent, so that requests can be replayed. If yours contain secrets, turn on redaction:
+
+```typescript
+const client = createFetchRetry({
+  redactHeaders: true, // or ['X-Signature'] to hide more headers as well as the defaults
+  logBody: false, // optional: leave request bodies out too
+});
+```
+
+`redactHeaders` replaces the values of `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key`, `X-Auth-Token` and `X-Access-Token` with `[REDACTED]`. The request itself is still sent with the real values.
+
+`replay()` won't send a request with missing credentials. Pass them again with `addHeaders`, which keeps the other saved headers (`headers` replaces them all):
+
+```typescript
+await client.replayAll({ addHeaders: { Authorization: `Bearer ${token}` } });
+```
+
+With `logBody: false`, pass the original `body` to `replay()` as well.
+
+Redaction doesn't cover URLs or bodies, so secrets in a query string such as `?api_key=...` are still saved. Entries saved before you turned it on aren't changed. Either way, add `smart-retry-log*.json` to your `.gitignore`.
+
+### Using the Log From Several Processes
+
+Within one process, writes to the log file are queued, so concurrent failures are safe. The file **isn't locked between processes**. If two processes change it at the same moment, one can overwrite the other's change and an entry can be lost or come back. This includes:
+
+- several workers, such as a cluster or PM2, sharing one log file
+- running `smart-retry replay` while your app is saving failures
+
+To avoid it, give each process its own log file, replay from inside your app, or stop the app before using the CLI. If several processes need to share one log, use a [custom store](#custom-failure-storage) backed by a database.
 
 ### Log Rotation
 
@@ -431,7 +465,12 @@ npx smart-retry replay <id> --force     # required for a logged POST/PATCH
 # Replay everything (optionally filtered)
 npx smart-retry replay --all
 npx smart-retry replay --all --method GET --status 503
+
+# Pass back a header hidden by redactHeaders (can be repeated)
+npx smart-retry replay --all --header "Authorization: Bearer $API_TOKEN"
 ```
+
+If your app is still running and saving failures to the same file, read [Using the Log From Several Processes](#using-the-log-from-several-processes) first.
 
 By default it reads `smart-retry-log.json` in the current directory; pass `--log <path>` to point at a different file. The replay itself goes through the same retry/backoff machinery as the rest of the library — `--max-retries`, `--delay`, `--backoff`, and `--idempotent` configure that policy for the replay, same meaning as the matching `RetryConfig` options. Run `smart-retry replay --help` for the full list.
 

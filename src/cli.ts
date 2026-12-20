@@ -18,6 +18,8 @@ interface ParsedArgs {
   delay?: number;
   backoff?: 'exponential' | 'linear' | 'none';
   idempotent: boolean;
+  headers?: Record<string, string>;
+  error?: string;
   help: boolean;
 }
 
@@ -68,6 +70,18 @@ export function parseArgs(argv: string[]): ParsedArgs {
       case '--idempotent':
         args.idempotent = true;
         break;
+      case '--header': {
+        const header = argv[++i] ?? '';
+        const separator = header.indexOf(':');
+        const name = header.slice(0, separator).trim();
+        if (separator < 1 || !name) {
+          // Don't echo the value: it may be a credential.
+          args.error = 'Invalid --header. Use --header "Name: value".';
+          break;
+        }
+        args.headers = { ...args.headers, [name]: header.slice(separator + 1).trim() };
+        break;
+      }
       case '--help':
       case '-h':
         args.help = true;
@@ -105,6 +119,7 @@ Options:
   --status <code>     Filter by status code (list / --all)
   --force             Replay non-idempotent (POST/PATCH) requests
   --dry-run           Show what would be replayed without making requests
+  --header <header>   Add or replace a header, e.g. "Authorization: Bearer ..." (repeatable)
   --json              Output as JSON (list only)
   --max-retries <n>   Retry config used for the replay itself (default: 3)
   --delay <ms>        Retry config used for the replay itself (default: 2000)
@@ -121,6 +136,11 @@ export async function run(
   if (args.help || !args.command) {
     log(USAGE);
     return args.help || !args.command ? 0 : 1;
+  }
+
+  if (args.error) {
+    log(args.error);
+    return 1;
   }
 
   const client = createFetchRetry(
@@ -159,6 +179,7 @@ export async function run(
       dryRun: args.dryRun,
       method: args.method,
       statusCode: args.status,
+      addHeaders: args.headers,
     });
 
     if (results.length === 0) {
@@ -196,7 +217,7 @@ export async function run(
   }
 
   try {
-    await client.replay(args.id, { force: args.force });
+    await client.replay(args.id, { force: args.force, addHeaders: args.headers });
     log(`✓ replayed ${args.id}`);
     return 0;
   } catch (error: any) {
