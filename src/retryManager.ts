@@ -11,6 +11,7 @@ import {
 import { FileStore } from './fileStore';
 import { CircuitBreaker, CircuitState } from './circuitBreaker';
 import {
+  isAbortError,
   generateId,
   calculateDelay,
   defaultShouldRetry,
@@ -125,6 +126,17 @@ export class RetryManager {
         };
       } catch (error) {
         lastError = error;
+
+        // A request the caller cancelled isn't a failure: stop straight away,
+        // without retrying, logging it, or counting it against the circuit breaker.
+        if (isAbortError(error)) {
+          return {
+            success: false,
+            error,
+            attempts,
+            totalDuration: Date.now() - startTime,
+          };
+        }
 
         if (!this.config.shouldRetry(error)) {
           break;

@@ -207,6 +207,23 @@ describe('FetchRetry network errors and Request inputs', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('does not log or retry a request the caller aborted', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockRejectedValue(new DOMException('This operation was aborted', 'AbortError'));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const fetchRetry = new FetchRetry({ maxRetries: 3, delay: 1 }, TEST_LOG_PATH);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      fetchRetry.get('https://api.example.com/status', { signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await fetchRetry.getRetryManager().getFailedRequestCount()).toBe(0);
+  });
+
   it('takes the method from a Request object and does not retry its POST', async () => {
     const fetchMock = jest.fn().mockResolvedValue(new Response(null, { status: 503 }));
     global.fetch = fetchMock as unknown as typeof fetch;
