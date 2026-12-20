@@ -148,14 +148,14 @@ Create a Fetch client with retry support.
 
 ```typescript
 interface RetryConfig {
-  maxRetries?: number; // Default: 3
+  maxRetries?: number; // Default: 3 — total attempts, including the first call
   delay?: number; // Default: 2000ms
   maxDelay?: number; // Default: 300000ms (5 minutes) — longest wait between attempts
   backoff?: 'exponential' | 'linear' | 'none'; // Default: 'exponential'
   shouldRetry?: (error: any) => boolean;
   onRetry?: (attempt: number, error: any) => void;
   idempotent?: boolean; // Default: false — see "Which errors get retried by default?" below
-  jitter?: boolean; // Default: false — adds randomization (50-100% of delay) to avoid thundering-herd retries
+  jitter?: boolean | 'full' | 'equal'; // Default: false; true/'equal': 50-100%, 'full': 0-100%
   circuitBreaker?: CircuitBreakerConfig; // Off by default — see "Circuit Breaker" below
 }
 
@@ -396,30 +396,38 @@ The CLI replays over `fetch`, so it needs a Node version with built-in `fetch`, 
 
 ## Backoff Strategies
 
-The delays below are the base values before jitter is applied. With `jitter: true`, each delay is randomized to 50–100% of the corresponding backoff delay.
+The delays below are the base values before jitter is applied. With `jitter: true`
+or `jitter: 'equal'`, each delay is randomized to 50–100% of the corresponding
+backoff delay. Use `jitter: 'full'` to randomize from 0–100%, spreading retries
+over the full interval. Omit `jitter` or pass `false` for deterministic delays.
+
+`maxRetries` counts attempts, not retries, so the tables below use the default
+`maxRetries: 3`: three attempts in total and therefore two delays. Raise
+`maxRetries` to get more attempts.
 
 **Exponential (default):**
 
 ```
-Attempt 1: 2s
-Attempt 2: 4s
-Attempt 3: 8s
-Attempt 4: 16s
+Attempt 1: runs immediately
+Attempt 2: 2s after attempt 1 fails
+Attempt 3: 4s after attempt 2 fails
 ```
 
 **Linear:**
 
 ```
-Attempt 1: 2s
-Attempt 2: 4s
-Attempt 3: 6s
-Attempt 4: 8s
+Attempt 1: runs immediately
+Attempt 2: 2s after attempt 1 fails
+Attempt 3: 4s after attempt 2 fails
 ```
+
+With only two delays, linear and exponential produce the same values; they
+diverge from the third delay (8s for exponential, 6s for linear).
 
 **None:**
 
 ```
-All attempts: 2s fixed delay
+Every retry waits 2s, so with the default maxRetries: 3 there are two 2s delays
 ```
 
 ## FAQ
