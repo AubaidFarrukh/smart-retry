@@ -10,7 +10,7 @@ import {
 } from './types';
 import { FileStore } from './fileStore';
 import { CircuitBreaker, CircuitState } from './circuitBreaker';
-import { survivesJson } from './loggedBody';
+import { redactHeaders, survivesJson } from './loggedRequest';
 import {
   isAbortError,
   isServiceAnswer,
@@ -74,6 +74,8 @@ export class RetryManager {
       idempotent: config.idempotent ?? false,
       jitter: config.jitter ?? false,
       circuitBreaker: config.circuitBreaker ?? {},
+      redactHeaders: config.redactHeaders ?? false,
+      logBody: config.logBody ?? true,
     };
 
     if (typeof storeOrPath === 'string' || storeOrPath === undefined) {
@@ -215,7 +217,14 @@ export class RetryManager {
         ...describeRequest?.(error),
       };
 
-      if (!survivesJson(failedRequest.body)) {
+      failedRequest.headers = redactHeaders(failedRequest.headers, this.config.redactHeaders);
+
+      if (!this.config.logBody) {
+        if (failedRequest.body !== undefined && failedRequest.body !== null) {
+          failedRequest.bodyOmitted = true;
+        }
+        delete failedRequest.body;
+      } else if (!survivesJson(failedRequest.body)) {
         failedRequest.bodyNotSerializable = true;
       }
 

@@ -10,7 +10,7 @@ import {
   FailureStore,
   ExecuteOptions,
 } from './types';
-import { getReplayPayload } from './loggedBody';
+import { getReplayPayload } from './loggedRequest';
 import { isIdempotentMethod } from './utils';
 
 function loadAxios(): AxiosInstance {
