@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.5.1] - 2026-12-20
+
+### Fixed
+
+- Replaying a request with a `FormData`, `Blob`, binary, stream or `Request` body no longer
+  sends the wrong body and deletes the log entry. Entries whose body can't be stored as JSON
+  are marked with `bodyNotSerializable`, and `replay()` throws until the body is passed in the
+  `body` option. Stores that keep the original object can still replay it, except for streams.
+  With `FetchRetry` this also applies to `URLSearchParams`.
+  ([#103](https://github.com/AubaidFarrukh/smart-retry/pull/103))
+- Replaying a `FormData` body no longer reuses the original multipart boundary.
+  ([#103](https://github.com/AubaidFarrukh/smart-retry/pull/103))
+
+### Documentation
+
+- The README now opens with saving and replaying failed requests, and compares smart-retry
+  with other libraries. ([#104](https://github.com/AubaidFarrukh/smart-retry/pull/104))
+
 ## [1.5.0] - 2026-12-20
 
 ### Added
@@ -86,6 +104,7 @@ All notable changes to this project are documented here. The format is based on
   failures. For earlier releases, see the
   [commit history](https://github.com/AubaidFarrukh/smart-retry/commits/main).
 
+[1.5.1]: https://github.com/AubaidFarrukh/smart-retry/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/AubaidFarrukh/smart-retry/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AubaidFarrukh/smart-retry/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/AubaidFarrukh/smart-retry/compare/v1.2.0...v1.3.0
