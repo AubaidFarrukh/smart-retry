@@ -2,16 +2,41 @@
 
 # smart-retry
 
-**smart-retry** is a TypeScript retry library for HTTP requests in Node.js. It wraps any async function, Axios call, or Fetch call with exponential/linear backoff, retries only transient failures (timeouts, network errors, 5xx, 429), and automatically logs exhausted failures to disk so you can inspect or replay them later.
+**Stop losing failed API requests.** smart-retry retries your Axios and Fetch calls, saves the ones that still fail, and lets you replay them once the service is back.
 
 [![CI](https://github.com/AubaidFarrukh/smart-retry/actions/workflows/ci.yml/badge.svg)](https://github.com/AubaidFarrukh/smart-retry/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/%40aubaid%2Fsmart-retry.svg)](https://www.npmjs.com/package/@aubaid/smart-retry)
 [![npm downloads](https://img.shields.io/npm/dm/%40aubaid%2Fsmart-retry.svg)](https://www.npmjs.com/package/@aubaid/smart-retry)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+```typescript
+import { createFetchRetry } from '@aubaid/smart-retry';
+
+const client = createFetchRetry({ maxRetries: 3, idempotent: true });
+
+await client.post('https://api.example.com/orders', { orderId: 42 });
+```
+
+The API is down, so all three attempts fail. The request is saved instead of lost:
+
+```console
+$ npx smart-retry replay list
+9266dd8a-0221-4ff2-be76-5fbfaa13ef5d  POST   https://api.example.com/orders  [503]  3 attempt(s)  2026-12-20T17:19:51.461Z
+```
+
+When the API is back, send it again:
+
+```console
+$ npx smart-retry replay --all --force
+✓ replayed POST https://api.example.com/orders (9266dd8a-0221-4ff2-be76-5fbfaa13ef5d)
+```
+
+`idempotent: true` allows a POST to be retried, and `--force` allows it to be replayed. Both are off by default, because sending a POST twice can create a duplicate, such as a second order.
+
 ## Contents
 
 - [Why smart-retry](#why-smart-retry)
+- [Comparison](#comparison)
 - [Features](#features)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
@@ -27,12 +52,30 @@
 
 ## Why smart-retry
 
-Most retry libraries stop at "try again with backoff." smart-retry adds two things most others don't:
+Retries handle short outages. When an outage lasts longer than your retries, most libraries throw an error and the request is gone. smart-retry keeps it:
 
-- **Drop-in Axios and Fetch clients** (`createAxiosRetry`, `createFetchRetry`) instead of only a generic wrapper function, so you don't have to hand-roll the integration.
-- **Automatic failure logging** — requests that exhaust all retries are persisted to disk with their URL, method, headers, body, and error, so you can inspect or replay them after the fact instead of losing the failure the moment it's thrown.
+- **Failed requests are saved** with their URL, method, headers, body and error, to a JSON file or [your own storage](#custom-failure-storage).
+- **You can replay them**, one at a time or all at once, from code or the [command line](#cli).
+- **Axios and Fetch clients are included**, so there's nothing to wire up.
 
-Use it when you're calling flaky third-party APIs, internal services behind a load balancer that occasionally 5xxs, or any HTTP call where a transient blip shouldn't fail the whole operation.
+It suits webhooks, third-party APIs, scheduled jobs and any other call where losing a request matters. JSON and text bodies are saved in full; for file uploads and other binary bodies, [you pass the body again](#replay-failed-requests) when you replay.
+
+> **Note:** saved requests include headers and bodies, which can contain access tokens or personal data. Keep the log file private and out of version control. Hiding credentials automatically is planned in [#77](https://github.com/AubaidFarrukh/smart-retry/issues/77).
+
+## Comparison
+
+|                                         | smart-retry                                                       | [axios-retry](https://github.com/softonic/axios-retry) | [p-retry](https://github.com/sindresorhus/p-retry) | [fetch-retry](https://github.com/jonbern/fetch-retry) |
+| --------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------ | -------------------------------------------------- | ----------------------------------------------------- |
+| Works with                              | Axios, Fetch, any async function                                  | Axios                                                  | Any async function                                 | Fetch                                                 |
+| Saves failed requests                   | Yes                                                               | No                                                     | No                                                 | No                                                    |
+| Replays them from code or a CLI         | Yes                                                               | No                                                     | No                                                 | No                                                    |
+| Circuit breaker                         | Yes                                                               | No                                                     | No                                                 | No                                                    |
+| Different retry settings per call       | [Planned](https://github.com/AubaidFarrukh/smart-retry/issues/45) | Yes                                                    | Yes                                                | Yes                                                   |
+| Cancel with `AbortSignal` while waiting | [Planned](https://github.com/AubaidFarrukh/smart-retry/issues/46) | Not documented                                         | Yes                                                | Not documented                                        |
+
+Based on each project's documentation in December 2026. Corrections are welcome.
+
+**When to use something else:** if you only need retries, the others are more widely used and tested. Choose `axios-retry` to add retries to an existing Axios instance, `p-retry` for general async functions, or `fetch-retry` for a light wrapper around `fetch`.
 
 ## Features
 
@@ -370,7 +413,9 @@ The circuit is scoped to the `RetryManager` instance (i.e. per client), not per 
 
 ## CLI
 
-Installing smart-retry also installs a `smart-retry` CLI for inspecting and replaying a failure log from the command line — handy for replaying failures after a deploy or an incident, without writing a script:
+Installing smart-retry also installs a `smart-retry` CLI for inspecting and replaying a failure log from the command line — handy for replaying failures after a deploy or an incident, without writing a script.
+
+Install `@aubaid/smart-retry` in your project before using `npx smart-retry`. Otherwise `npx` downloads a different, unrelated package that is also called `smart-retry`.
 
 ```bash
 # List logged failures
