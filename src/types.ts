@@ -5,6 +5,13 @@ import { CircuitBreakerConfig } from './circuitBreaker';
 export interface RetryConfig {
   maxRetries?: number;
   delay?: number;
+  /**
+   * Longest wait between attempts, in milliseconds. Backoff delays are capped at
+   * this value. If a `Retry-After` header asks for longer, the request fails
+   * straight away instead of waiting or retrying too early.
+   * Default: 300000 (5 minutes)
+   */
+  maxDelay?: number;
   backoff?: 'exponential' | 'linear' | 'none';
   shouldRetry?: (error: any) => boolean;
   onRetry?: (attempt: number, error: any) => void;
