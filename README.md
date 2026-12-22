@@ -212,6 +212,22 @@ interface CircuitBreakerConfig {
 }
 ```
 
+### Per-call overrides
+
+Any single call can override the client's retry settings without touching the
+shared config. `RetryManager.execute` takes it as `retryConfig` in its options;
+the `AxiosRetry` / `FetchRetry` methods take it as a trailing argument:
+
+```typescript
+await manager.execute(fn, { retryConfig: { maxRetries: 5 } });
+await client.get(url, config, { maxRetries: 5 }); // AxiosRetry
+await client.get(url, init, { maxRetries: 5 }); // FetchRetry
+```
+
+Fields you leave out keep the client's values — including a custom
+`shouldRetry`. `circuitBreaker` can't be overridden per call, since the breaker
+belongs to the client (`RetryConfigOverride` is `Omit<RetryConfig, 'circuitBreaker'>`).
+
 ## Advanced Usage
 
 ### Custom Retry Logic
