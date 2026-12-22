@@ -278,27 +278,30 @@ export class FetchRetry {
       data: init?.body ?? request?.body ?? undefined,
     };
 
-    const result = await this.retryManager.execute<Response>(async () => {
-      try {
-        // A Request's body can only be read once, so give each attempt its own copy.
-        const response = await fetch(request ? request.clone() : input, init);
+    const result = await this.retryManager.execute<Response>(
+      async () => {
+        try {
+          // A Request's body can only be read once, so give each attempt its own copy.
+          const response = await fetch(request ? request.clone() : input, init);
 
-        if (!response.ok) {
-          const error: any = new Error(`HTTP ${response.status}: ${response.statusText}`);
-          error.response = {
-            status: response.status,
-            statusText: response.statusText,
-            headers: response.headers,
-          };
+          if (!response.ok) {
+            const error: any = new Error(`HTTP ${response.status}: ${response.statusText}`);
+            error.response = {
+              status: response.status,
+              statusText: response.statusText,
+              headers: response.headers,
+            };
+            throw error;
+          }
+
+          return response;
+        } catch (error: any) {
+          error.config = requestConfig;
           throw error;
         }
-
-        return response;
-      } catch (error: any) {
-        error.config = requestConfig;
-        throw error;
-      }
-    }, { signal: init?.signal ?? request?.signal, ...executeOptions });
+      },
+      { signal: init?.signal ?? request?.signal, ...executeOptions }
+    );
 
     if (!result.success) {
       throw result.error;
