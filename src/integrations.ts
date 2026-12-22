@@ -40,6 +40,7 @@ export class AxiosRetry {
 
   async request<T = any>(config: AxiosRequestConfig): Promise<AxiosResponse<T>> {
     return this.send<T>(config, {
+      signal: config.signal as AbortSignal | undefined,
       // Log the full URL (baseURL + url + params) so the entry can be replayed as-is.
       describeRequest: (error) => {
         const failedConfig = (error as { config?: AxiosRequestConfig } | undefined)?.config;
@@ -297,7 +298,7 @@ export class FetchRetry {
         error.config = requestConfig;
         throw error;
       }
-    }, executeOptions);
+    }, { signal: init?.signal ?? request?.signal, ...executeOptions });
 
     if (!result.success) {
       throw result.error;

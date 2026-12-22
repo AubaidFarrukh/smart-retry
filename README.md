@@ -212,6 +212,23 @@ interface CircuitBreakerConfig {
 }
 ```
 
+### Cancelling a call
+
+Pass an `AbortSignal` per call to cancel it — including while it's waiting
+between retries. `RetryManager.execute` takes it in its options; `AxiosRetry`
+and `FetchRetry` use the request's own `signal`:
+
+```typescript
+const controller = new AbortController();
+await manager.execute(fn, { signal: controller.signal });
+await client.get(url, { signal: controller.signal }); // AxiosRetry / FetchRetry
+controller.abort(); // ends the wait straight away
+```
+
+The signal is per call, not per client, so aborting one call never disables
+later ones. A cancelled call isn't logged and doesn't count against the
+circuit breaker.
+
 ## Advanced Usage
 
 ### Custom Retry Logic
