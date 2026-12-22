@@ -17,6 +17,7 @@ import {
   generateId,
   calculateDelay,
   defaultShouldRetry,
+  sleep,
   abortableSleep,
   abortReason,
   getErrorMessage,
@@ -187,7 +188,7 @@ export class RetryManager {
             );
           this.config.onRetry(attempts, error);
           try {
-            await abortableSleep(delay, signal);
+            await (signal ? abortableSleep(delay, signal) : sleep(delay));
           } catch (sleepError) {
             if (signal?.aborted) {
               return {

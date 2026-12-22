@@ -220,7 +220,8 @@ describe('FetchRetry network errors and Request inputs', () => {
     await expect(
       fetchRetry.get('https://api.example.com/status', { signal: controller.signal })
     ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Already aborted before the call, so no attempt is made at all.
+    expect(fetchMock).toHaveBeenCalledTimes(0);
     expect(await fetchRetry.getRetryManager().getFailedRequestCount()).toBe(0);
   });
 
