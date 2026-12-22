@@ -206,7 +206,14 @@ export class RetryManager {
       this.circuitBreaker?.recordFailure();
     }
     if (options.logFailure ?? true) {
-      await this.logFailure(fn, lastError, attempts, totalDuration, options.describeRequest, config);
+      await this.logFailure(
+        fn,
+        lastError,
+        attempts,
+        totalDuration,
+        options.describeRequest,
+        config
+      );
     }
 
     return {

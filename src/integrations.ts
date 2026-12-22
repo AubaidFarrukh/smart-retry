@@ -326,11 +326,7 @@ export class FetchRetry {
     return result.data!;
   }
 
-  async get(
-    url: string,
-    init?: RequestInit,
-    retryConfig?: RetryConfigOverride
-  ): Promise<Response> {
+  async get(url: string, init?: RequestInit, retryConfig?: RetryConfigOverride): Promise<Response> {
     return this.fetch(url, { ...init, method: 'GET' }, retryConfig);
   }
 
