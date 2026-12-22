@@ -149,8 +149,20 @@ export interface FailureStore {
 
 export type RetryableFunction<T> = () => Promise<T>;
 
+/**
+ * Per-call retry settings: every `RetryConfig` field except `circuitBreaker`,
+ * which belongs to the client and can't change for a single call.
+ */
+export type RetryConfigOverride = Omit<RetryConfig, 'circuitBreaker'>;
+
 /** Per-call options for `RetryManager.execute()`. */
 export interface ExecuteOptions {
+  /**
+   * Retry settings for this call only, merged over the client's config.
+   * Fields left out keep the client's values — including a custom
+   * `shouldRetry`, which is only replaced if the override sets its own.
+   */
+  retryConfig?: RetryConfigOverride;
   /**
    * Save the request to the failure store if every attempt fails. Default: true.
    * Replays pass `false`, so a replay that fails again doesn't add a duplicate

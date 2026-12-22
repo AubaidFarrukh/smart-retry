@@ -7,6 +7,7 @@ import {
   FileStoreConfig,
   FailureStore,
   ExecuteOptions,
+  RetryConfigOverride,
 } from './types';
 import { FileStore } from './fileStore';
 import { CircuitBreaker, CircuitState } from './circuitBreaker';
@@ -44,6 +45,7 @@ function isFailureStore(store: unknown): store is FailureStore {
 
 export class RetryManager {
   private config: Required<RetryConfig>;
+  private hasCustomShouldRetry: boolean;
   private store: FailureStore;
   private circuitBreaker?: CircuitBreaker;
 
@@ -78,6 +80,8 @@ export class RetryManager {
       logBody: config.logBody ?? true,
     };
 
+    this.hasCustomShouldRetry = config.shouldRetry !== undefined;
+
     if (typeof storeOrPath === 'string' || storeOrPath === undefined) {
       this.store = new FileStore(storeOrPath, storeConfig);
     } else if (isFailureStore(storeOrPath)) {
@@ -96,10 +100,32 @@ export class RetryManager {
     }
   }
 
+  private resolveConfig(override?: RetryConfigOverride): Required<RetryConfig> {
+    if (!override) {
+      return this.config;
+    }
+    const merged: Required<RetryConfig> = { ...this.config };
+    for (const [key, value] of Object.entries(override)) {
+      if (value !== undefined) {
+        (merged as Record<string, unknown>)[key] = value;
+      }
+    }
+    merged.maxRetries = Math.max(1, merged.maxRetries);
+    merged.maxDelay = Math.min(merged.maxDelay, MAX_TIMER_MS);
+    if (override.shouldRetry === undefined && !this.hasCustomShouldRetry) {
+      // The client's shouldRetry is the default one, which closes over the
+      // client's `idempotent` — rebuild it so an `idempotent` override counts.
+      // A custom client shouldRetry is kept as-is (see hasCustomShouldRetry).
+      merged.shouldRetry = (error) => defaultShouldRetry(error, merged.idempotent);
+    }
+    return merged;
+  }
+
   async execute<T>(
     fn: RetryableFunction<T>,
     options: ExecuteOptions = {}
   ): Promise<RetryResult<T>> {
+    const config = this.resolveConfig(options.retryConfig);
     if (this.circuitBreaker && !this.circuitBreaker.canAttempt()) {
       const error = new Error(
         'Circuit breaker is open — too many consecutive failures, failing fast'
@@ -118,7 +144,7 @@ export class RetryManager {
     let lastError: any;
     let attempts = 0;
 
-    while (attempts < this.config.maxRetries) {
+    while (attempts < config.maxRetries) {
       attempts++;
 
       try {
@@ -147,26 +173,26 @@ export class RetryManager {
           };
         }
 
-        if (!this.config.shouldRetry(error)) {
+        if (!config.shouldRetry(error)) {
           break;
         }
 
-        if (attempts < this.config.maxRetries) {
+        if (attempts < config.maxRetries) {
           const retryAfter = (error as any).response?.headers?.get?.('retry-after');
           const retryAfterDelay = parseRetryAfter(retryAfter);
 
           // The server won't be ready within the longest wait we allow.
-          if (retryAfterDelay !== undefined && retryAfterDelay > this.config.maxDelay) {
+          if (retryAfterDelay !== undefined && retryAfterDelay > config.maxDelay) {
             break;
           }
 
           const delay =
             retryAfterDelay ??
             Math.min(
-              calculateDelay(this.config.delay, attempts, this.config.backoff, this.config.jitter),
-              this.config.maxDelay
+              calculateDelay(config.delay, attempts, config.backoff, config.jitter),
+              config.maxDelay
             );
-          this.config.onRetry(attempts, error);
+          config.onRetry(attempts, error);
           await sleep(delay);
         }
       }
@@ -180,7 +206,14 @@ export class RetryManager {
       this.circuitBreaker?.recordFailure();
     }
     if (options.logFailure ?? true) {
-      await this.logFailure(fn, lastError, attempts, totalDuration, options.describeRequest);
+      await this.logFailure(
+        fn,
+        lastError,
+        attempts,
+        totalDuration,
+        options.describeRequest,
+        config
+      );
     }
 
     return {
@@ -200,7 +233,8 @@ export class RetryManager {
     error: any,
     attempts: number,
     totalDuration: number,
-    describeRequest?: ExecuteOptions['describeRequest']
+    describeRequest?: ExecuteOptions['describeRequest'],
+    config: Required<RetryConfig> = this.config
   ): Promise<void> {
     try {
       const failedRequest: FailedRequest = {
@@ -217,9 +251,9 @@ export class RetryManager {
         ...describeRequest?.(error),
       };
 
-      failedRequest.headers = redactHeaders(failedRequest.headers, this.config.redactHeaders);
+      failedRequest.headers = redactHeaders(failedRequest.headers, config.redactHeaders);
 
-      if (!this.config.logBody) {
+      if (!config.logBody) {
         if (failedRequest.body !== undefined && failedRequest.body !== null) {
           failedRequest.bodyOmitted = true;
         }

@@ -9,6 +9,7 @@ import {
   ReplayResult,
   FailureStore,
   ExecuteOptions,
+  RetryConfigOverride,
 } from './types';
 import { getReplayPayload } from './loggedRequest';
 import { isIdempotentMethod } from './utils';
@@ -38,8 +39,12 @@ export class AxiosRetry {
     this.axios = loadAxios();
   }
 
-  async request<T = any>(config: AxiosRequestConfig): Promise<AxiosResponse<T>> {
+  async request<T = any>(
+    config: AxiosRequestConfig,
+    retryConfig?: RetryConfigOverride
+  ): Promise<AxiosResponse<T>> {
     return this.send<T>(config, {
+      retryConfig,
       // Log the full URL (baseURL + url + params) so the entry can be replayed as-is.
       describeRequest: (error) => {
         const failedConfig = (error as { config?: AxiosRequestConfig } | undefined)?.config;
@@ -65,36 +70,47 @@ export class AxiosRetry {
     return result.data!;
   }
 
-  async get<T = any>(url: string, config?: AxiosRequestConfig): Promise<AxiosResponse<T>> {
-    return this.request<T>({ ...config, method: 'GET', url });
+  async get<T = any>(
+    url: string,
+    config?: AxiosRequestConfig,
+    retryConfig?: RetryConfigOverride
+  ): Promise<AxiosResponse<T>> {
+    return this.request<T>({ ...config, method: 'GET', url }, retryConfig);
   }
 
   async post<T = any>(
     url: string,
     data?: any,
-    config?: AxiosRequestConfig
+    config?: AxiosRequestConfig,
+    retryConfig?: RetryConfigOverride
   ): Promise<AxiosResponse<T>> {
-    return this.request<T>({ ...config, method: 'POST', url, data });
+    return this.request<T>({ ...config, method: 'POST', url, data }, retryConfig);
   }
 
   async put<T = any>(
     url: string,
     data?: any,
-    config?: AxiosRequestConfig
+    config?: AxiosRequestConfig,
+    retryConfig?: RetryConfigOverride
   ): Promise<AxiosResponse<T>> {
-    return this.request<T>({ ...config, method: 'PUT', url, data });
+    return this.request<T>({ ...config, method: 'PUT', url, data }, retryConfig);
   }
 
-  async delete<T = any>(url: string, config?: AxiosRequestConfig): Promise<AxiosResponse<T>> {
-    return this.request<T>({ ...config, method: 'DELETE', url });
+  async delete<T = any>(
+    url: string,
+    config?: AxiosRequestConfig,
+    retryConfig?: RetryConfigOverride
+  ): Promise<AxiosResponse<T>> {
+    return this.request<T>({ ...config, method: 'DELETE', url }, retryConfig);
   }
 
   async patch<T = any>(
     url: string,
     data?: any,
-    config?: AxiosRequestConfig
+    config?: AxiosRequestConfig,
+    retryConfig?: RetryConfigOverride
   ): Promise<AxiosResponse<T>> {
-    return this.request<T>({ ...config, method: 'PATCH', url, data });
+    return this.request<T>({ ...config, method: 'PATCH', url, data }, retryConfig);
   }
 
   getRetryManager(): RetryManager {
@@ -260,8 +276,12 @@ export class FetchRetry {
     this.retryManager = new RetryManager(config, storeOrPath);
   }
 
-  async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    return this.send(input, init, {});
+  async fetch(
+    input: RequestInfo | URL,
+    init?: RequestInit,
+    retryConfig?: RetryConfigOverride
+  ): Promise<Response> {
+    return this.send(input, init, { retryConfig });
   }
 
   private async send(
@@ -306,24 +326,43 @@ export class FetchRetry {
     return result.data!;
   }
 
-  async get(url: string, init?: RequestInit): Promise<Response> {
-    return this.fetch(url, { ...init, method: 'GET' });
+  async get(url: string, init?: RequestInit, retryConfig?: RetryConfigOverride): Promise<Response> {
+    return this.fetch(url, { ...init, method: 'GET' }, retryConfig);
   }
 
-  async post(url: string, body?: any, init?: RequestInit): Promise<Response> {
-    return this.fetch(url, { ...buildBodyInit(body, init), method: 'POST' });
+  async post(
+    url: string,
+    body?: any,
+    init?: RequestInit,
+    retryConfig?: RetryConfigOverride
+  ): Promise<Response> {
+    return this.fetch(url, { ...buildBodyInit(body, init), method: 'POST' }, retryConfig);
   }
 
-  async put(url: string, body?: any, init?: RequestInit): Promise<Response> {
-    return this.fetch(url, { ...buildBodyInit(body, init), method: 'PUT' });
+  async put(
+    url: string,
+    body?: any,
+    init?: RequestInit,
+    retryConfig?: RetryConfigOverride
+  ): Promise<Response> {
+    return this.fetch(url, { ...buildBodyInit(body, init), method: 'PUT' }, retryConfig);
   }
 
-  async delete(url: string, init?: RequestInit): Promise<Response> {
-    return this.fetch(url, { ...init, method: 'DELETE' });
+  async delete(
+    url: string,
+    init?: RequestInit,
+    retryConfig?: RetryConfigOverride
+  ): Promise<Response> {
+    return this.fetch(url, { ...init, method: 'DELETE' }, retryConfig);
   }
 
-  async patch(url: string, body?: any, init?: RequestInit): Promise<Response> {
-    return this.fetch(url, { ...buildBodyInit(body, init), method: 'PATCH' });
+  async patch(
+    url: string,
+    body?: any,
+    init?: RequestInit,
+    retryConfig?: RetryConfigOverride
+  ): Promise<Response> {
+    return this.fetch(url, { ...buildBodyInit(body, init), method: 'PATCH' }, retryConfig);
   }
 
   getRetryManager(): RetryManager {
