@@ -152,6 +152,14 @@ export type RetryableFunction<T> = () => Promise<T>;
 /** Per-call options for `RetryManager.execute()`. */
 export interface ExecuteOptions {
   /**
+   * Cancels this call: an already-aborted signal fails before the first
+   * attempt, and aborting during the wait between retries ends the call
+   * straight away instead of sleeping to the end. Per call, not per client,
+   * so one abort never disables later calls. A cancelled call isn't logged
+   * and doesn't count against the circuit breaker.
+   */
+  signal?: AbortSignal;
+  /**
    * Save the request to the failure store if every attempt fails. Default: true.
    * Replays pass `false`, so a replay that fails again doesn't add a duplicate
    * entry (the original entry stays in the log).

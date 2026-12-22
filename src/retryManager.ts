@@ -18,6 +18,8 @@ import {
   calculateDelay,
   defaultShouldRetry,
   sleep,
+  abortableSleep,
+  abortReason,
   getErrorMessage,
   getStatusCode,
   parseRetryAfter,
@@ -100,6 +102,16 @@ export class RetryManager {
     fn: RetryableFunction<T>,
     options: ExecuteOptions = {}
   ): Promise<RetryResult<T>> {
+    const { signal } = options;
+    if (signal?.aborted) {
+      return {
+        success: false,
+        error: abortReason(signal),
+        attempts: 0,
+        totalDuration: 0,
+      };
+    }
+
     if (this.circuitBreaker && !this.circuitBreaker.canAttempt()) {
       const error = new Error(
         'Circuit breaker is open — too many consecutive failures, failing fast'
@@ -119,6 +131,14 @@ export class RetryManager {
     let attempts = 0;
 
     while (attempts < this.config.maxRetries) {
+      if (signal?.aborted) {
+        return {
+          success: false,
+          error: abortReason(signal),
+          attempts,
+          totalDuration: Date.now() - startTime,
+        };
+      }
       attempts++;
 
       try {
@@ -167,7 +187,19 @@ export class RetryManager {
               this.config.maxDelay
             );
           this.config.onRetry(attempts, error);
-          await sleep(delay);
+          try {
+            await (signal ? abortableSleep(delay, signal) : sleep(delay));
+          } catch (sleepError) {
+            if (signal?.aborted) {
+              return {
+                success: false,
+                error: sleepError,
+                attempts,
+                totalDuration: Date.now() - startTime,
+              };
+            }
+            throw sleepError;
+          }
         }
       }
     }
