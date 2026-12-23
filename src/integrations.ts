@@ -270,11 +270,18 @@ export class FetchRetry {
     executeOptions: ExecuteOptions
   ): Promise<Response> {
     const request = isRequest(input) ? input : undefined;
+    const body = init?.body ?? request?.body ?? undefined;
+    let headers = normalizeHeaders(init?.headers ?? request?.headers);
+    if (body instanceof URLSearchParams) {
+      // Fetch infers this header for URLSearchParams, but not for the logged string.
+      headers ??= {};
+      headers['content-type'] ??= 'application/x-www-form-urlencoded;charset=UTF-8';
+    }
     const requestConfig = {
       url: getRequestUrl(input),
       method: (init?.method || request?.method || 'GET').toUpperCase(),
-      headers: normalizeHeaders(init?.headers ?? request?.headers),
-      data: init?.body ?? request?.body ?? undefined,
+      headers,
+      data: body instanceof URLSearchParams ? body.toString() : body,
     };
 
     const result = await this.retryManager.execute<Response>(async () => {

@@ -156,13 +156,50 @@ describe('replaying requests whose body cannot be logged', () => {
     });
   });
 
-  it('FetchRetry: never sends a URLSearchParams body as [object Object]', async () => {
-    const client = new FetchRetry({ maxRetries: 1 }, logPath);
-    const failed = await failOnce(client, () => client.put(url, new URLSearchParams('a=1')));
+  it.each<[string, HeadersInit | undefined, string]>([
+    ['no headers', undefined, 'application/x-www-form-urlencoded;charset=UTF-8'],
+    [
+      'unrelated header',
+      { Accept: 'application/json' },
+      'application/x-www-form-urlencoded;charset=UTF-8',
+    ],
+    ['object header', { 'Content-Type': 'application/custom' }, 'application/custom'],
+    [
+      'Headers instance',
+      new Headers({ 'CONTENT-TYPE': 'application/custom' }),
+      'application/custom',
+    ],
+    ['tuple header', [['Content-Type', 'application/custom']], 'application/custom'],
+    ['empty content type', { 'Content-Type': '' }, ''],
+  ])(
+    'FetchRetry: logs and replays URLSearchParams with %s',
+    async (_type, headers, contentType) => {
+      const client = new FetchRetry({ maxRetries: 1 }, logPath);
+      const body = new URLSearchParams([
+        ['a', '1'],
+        ['a', '2'],
+        ['message', 'hello world & café'],
+      ]);
+      await expect(client.put(url, body, { headers })).rejects.toThrow();
+      const [failed] = await client.getRetryManager().getFailedRequests();
 
-    await expect(client.replay(failed.id)).rejects.toThrow(/could not be saved/);
-    expect(received).toHaveLength(0);
-  });
+      const encoded = 'a=1&a=2&message=hello+world+%26+caf%C3%A9';
+      expect(failed.body).toBe(encoded);
+      expect(failed).not.toHaveProperty('bodyNotSerializable');
+      expect(failed.headers?.['content-type']).toBe(contentType);
+      expect(received).toEqual([{ contentType, body: encoded }]);
+      const original = received[0];
+      status = 200;
+      received = [];
+
+      // A fresh client reads the persisted entry, rather than retaining the body object.
+      const replayClient = new FetchRetry({ maxRetries: 1 }, logPath);
+      await replayClient.replay(failed.id);
+
+      expect(received).toEqual([original]);
+      expect(await replayClient.getRetryManager().getFailedRequestCount()).toBe(0);
+    }
+  );
 
   it.each([
     ['a file', () => logPath],
