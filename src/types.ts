@@ -55,7 +55,44 @@ export interface RetryConfig {
    * Default: true
    */
   logBody?: boolean;
+  /**
+   * Encode and save `FormData`, `Blob`, `File`, `ArrayBuffer`, `DataView`,
+   * `Buffer`, and typed-array request bodies in the failure log (as base64) so
+   * they can be replayed from JSON stores. Raw uploaded/binary request data is
+   * written to the log and fields inside `FormData` bodies are not redacted.
+   * `URLSearchParams`, `SharedArrayBuffer`, streams, and `Request` bodies are
+   * still left unserialized.
+   * Default: false
+   */
+  logBinaryBodies?: boolean;
+  /**
+   * Maximum raw body size (in bytes, before base64 encoding) saved when
+   * `logBinaryBodies` is enabled. Bodies exceeding this limit fall back to
+   * `bodyNotSerializable: true`.
+   * Default: 1048576 (1 MiB)
+   */
+  maxBinaryBodyBytes?: number;
 }
+
+export type FormDataEncodedEntry =
+  | { name: string; kind: 'string'; value: string }
+  | { name: string; kind: 'blob'; mimeType: string; filename?: string; data: string };
+
+export type EncodedRequestBody =
+  | { version: 1; kind: 'blob'; mimeType: string; data: string }
+  | {
+      version: 1;
+      kind: 'file';
+      name: string;
+      mimeType: string;
+      lastModified?: number;
+      data: string;
+    }
+  | { version: 1; kind: 'arraybuffer'; data: string }
+  | { version: 1; kind: 'buffer'; data: string }
+  | { version: 1; kind: 'dataview'; data: string }
+  | { version: 1; kind: 'typedarray'; arrayType: string; data: string }
+  | { version: 1; kind: 'formdata'; entries: FormDataEncodedEntry[] };
 
 export interface FailedRequest {
   id: string;
@@ -63,6 +100,12 @@ export interface FailedRequest {
   method: string;
   headers?: Record<string, string>;
   body?: any;
+  /**
+   * Encoded JSON representation of a `FormData`, `Blob`, `File`, or binary
+   * request body, saved when `logBinaryBodies` is enabled and the body fits
+   * within `maxBinaryBodyBytes`.
+   */
+  encodedBody?: EncodedRequestBody;
   /**
    * Set when the body can't be stored as JSON (`FormData`, `Blob`, binary data,
    * `URLSearchParams` or a stream). Unless the store kept the original object,

@@ -3,6 +3,7 @@ import {
   RetryConfig,
   RetryResult,
   RetryableFunction,
+  EncodedRequestBody,
   FailedRequest,
   FileStoreConfig,
   FailureStore,
@@ -10,7 +11,12 @@ import {
 } from './types';
 import { FileStore } from './fileStore';
 import { CircuitBreaker, CircuitState } from './circuitBreaker';
-import { redactHeaders, survivesJson } from './loggedRequest';
+import {
+  DEFAULT_MAX_BINARY_BODY_BYTES,
+  encodeRequestBody,
+  redactHeaders,
+  survivesJson,
+} from './loggedRequest';
 import {
   isAbortError,
   isServiceAnswer,
@@ -76,6 +82,8 @@ export class RetryManager {
       circuitBreaker: config.circuitBreaker ?? {},
       redactHeaders: config.redactHeaders ?? false,
       logBody: config.logBody ?? true,
+      logBinaryBodies: config.logBinaryBodies ?? false,
+      maxBinaryBodyBytes: config.maxBinaryBodyBytes ?? DEFAULT_MAX_BINARY_BODY_BYTES,
     };
 
     if (typeof storeOrPath === 'string' || storeOrPath === undefined) {
@@ -225,7 +233,20 @@ export class RetryManager {
         }
         delete failedRequest.body;
       } else if (!survivesJson(failedRequest.body)) {
-        failedRequest.bodyNotSerializable = true;
+        let encoded: EncodedRequestBody | undefined;
+        if (this.config.logBinaryBodies) {
+          try {
+            encoded = await encodeRequestBody(failedRequest.body, this.config.maxBinaryBodyBytes);
+          } catch {
+            encoded = undefined;
+          }
+        }
+        if (encoded) {
+          failedRequest.encodedBody = encoded;
+          delete failedRequest.body;
+        } else {
+          failedRequest.bodyNotSerializable = true;
+        }
       }
 
       await this.store.save(failedRequest);
