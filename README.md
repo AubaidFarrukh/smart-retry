@@ -202,6 +202,8 @@ interface RetryConfig {
   circuitBreaker?: CircuitBreakerConfig; // Off by default — see "Circuit Breaker" below
   redactHeaders?: boolean | string[]; // Default: false — see "Keep Credentials Out of the Log" below
   logBody?: boolean; // Default: true — false leaves request bodies out of the failure log
+  logBinaryBodies?: boolean; // Default: false — save FormData/Blob/binary bodies as base64
+  maxBinaryBodyBytes?: number; // Default: 1048576 (1 MiB) — raw byte cap for logBinaryBodies
 }
 
 interface CircuitBreakerConfig {
@@ -409,11 +411,25 @@ A successfully replayed request is removed from the failure log by default (`rem
 
 Logged headers leave out transport headers (`Content-Length`, `Transfer-Encoding`, `Host`, `Connection`), so a replay with a different `body` is still well-formed. Axios failures are logged with the full URL, including `baseURL` and query `params`.
 
-The log is JSON, so it can't hold `FormData`, `Blob`, binary, stream, `URLSearchParams` (with Fetch) or `Request` object bodies. Those entries have `bodyNotSerializable: true`, and `replay()` refuses them rather than sending the wrong body. Pass the original body to replay one:
+The log is JSON, so by default it can't hold `FormData`, `Blob`, binary, stream, `URLSearchParams` (with Fetch) or `Request` object bodies. Those entries have `bodyNotSerializable: true`, and `replay()` refuses them rather than sending the wrong body. Pass the original body to replay one:
 
 ```typescript
 await client.replay('failed-request-id', { force: true, body: formData });
 ```
+
+To save and replay `FormData`, `Blob`, `File`, `ArrayBuffer`, `DataView`, `Buffer`, and typed-array bodies from a JSON store automatically, opt in with `logBinaryBodies: true`:
+
+```typescript
+const client = createFetchRetry({
+  logBinaryBodies: true,
+  maxBinaryBodyBytes: 1024 * 1024, // Default: 1 MiB (raw bytes before base64 encoding)
+});
+```
+
+- Entries encoded this way are stored under `encodedBody` as base64 JSON and decoded back on `replay()` (including from the CLI). Rebuilt `FormData` bodies strip any logged `Content-Type` header so a fresh multipart boundary is generated.
+- Bodies larger than `maxBinaryBodyBytes`, as well as `URLSearchParams`, `SharedArrayBuffer`, streams, and `Request` object bodies, still fall back to `bodyNotSerializable: true`.
+- `logBody: false` takes precedence over `logBinaryBodies: true`.
+- **Privacy:** `logBinaryBodies: true` writes raw uploaded files and binary data directly to the failure log, and fields inside `FormData` bodies are not redacted. Keep the log file private.
 
 ### Circuit Breaker
 
